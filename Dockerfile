@@ -1,14 +1,4 @@
-# Uguu development environment
-#
-# This image builds the web assets with Bun and sets up Nginx + PHP 8.3 (FPM)
-# with required PHP extensions (fileinfo, PDO/SQLite, APCu). It uses the
-# default SQLite configuration from src/config.json and stores data under:
-#   - /var/www/files  (uploaded files)
-#   - /var/www/db     (SQLite database)
-#
-# You can override config.json as needed; by default DB_MODE=sqlite.
-
-FROM alpine:3.20
+FROM alpine:3.24
 
 ENV PHP_V=83 \
     APP_DIR=/app \
@@ -17,7 +7,6 @@ ENV PHP_V=83 \
     DB_DIR=/var/www/db \
     NGINX_USER=nginx
 
-# Base packages: nginx, php-fpm + needed extensions, composer, build tools
 RUN apk add --no-cache \
     bash curl git ca-certificates unzip tar make findutils coreutils \
     pngquant jq sqlite \
@@ -31,57 +20,62 @@ RUN apk add --no-cache \
     composer \
   && update-ca-certificates
 
-# Provide generic php/php-fpm names expected by tooling/Makefile
 RUN ln -sf /usr/bin/php${PHP_V} /usr/bin/php \
  && ln -sf /usr/sbin/php-fpm${PHP_V} /usr/sbin/php-fpm
 
-# Install Bun (for building assets). Bun provides Linux/musl builds suitable for Alpine.
-RUN curl -fsSL https://bun.sh/install | bash \
-  && ln -s /root/.bun/bin/bun /usr/local/bin/bun
-
 WORKDIR ${APP_DIR}
-
-# Copy project files
 COPY . ${APP_DIR}
+COPY uguu-font-assets/ /tmp/uguu-font-assets/
 
-# Build web assets and install into dist/ (dev install keeps dev tooling)
-# Note: Use --ignore-scripts to skip native postinstall scripts (e.g. gifsicle)
-# that fail on Alpine/musl. We don't rely on those binaries during the build.
+# Bun compiles the frontend assets (Linux/musl build).
+RUN curl -fsSL https://bun.sh/install | bash \
+ && ln -sf /root/.bun/bin/bun /usr/local/bin/bun
+
+# Production build: compile templates/assets, then install without dev tooling.
+# --ignore-scripts avoids native postinstall scripts that do not build on musl.
+#
+# BUILD_ID is stamped into the asset URLs so that browsers and Cloudflare
+# may not keep serving JS/CSS/font stylesheets from an older build.
+ARG BUILD_ID=dev
 RUN bun install --ignore-scripts \
-  && make development \
-  && make install-dev \
-  && rm -rf ${APP_DIR}/build
+ && make build-prod \
+ && sed -i "s|uguu\.min\.js|uguu.min.js?v=${BUILD_ID}|g; s|uguu\.min\.css|uguu.min.css?v=${BUILD_ID}|g; s|fonts\.css|fonts.css?v=${BUILD_ID}|g" build/html/min/*.html \
+ && make install \
+ && cp ${DIST_DIR}/delete.php ${DIST_DIR}/public/delete.php \
+ && cp ${DIST_DIR}/admin.php ${DIST_DIR}/public/admin.php \
+ && cp ${DIST_DIR}/missing.php ${DIST_DIR}/public/missing.php \
+ && cp ${DIST_DIR}/paste.php ${DIST_DIR}/public/paste.php \
+ && cp /tmp/uguu-font-assets/fonts.css ${DIST_DIR}/public/fonts.css \
+ && mkdir -p ${DIST_DIR}/public/fonts \
+ && cp /tmp/uguu-font-assets/fonts/* ${DIST_DIR}/public/fonts/ \
+ && sed -i "s|/fonts\\.css|/fonts.css?v=${BUILD_ID}|g" ${DIST_DIR}/public/admin.php ${DIST_DIR}/public/delete.php \
+ && sed -i "s|__BUILD_ID__|${BUILD_ID}|g" ${DIST_DIR}/public/paste.php \
+ && rm -rf /tmp/uguu-font-assets ${APP_DIR}/uguu-font-assets ${APP_DIR}/build ${APP_DIR}/node_modules
 
-# Prepare runtime directories for uploads and database
+# Random catboy mascot art, served from img/catboys (see CATBOYS in config).
+COPY catboys/*.png /app/dist/public/img/catboys/
+
 RUN mkdir -p ${FILES_DIR} ${DB_DIR} \
-  && chown -R ${NGINX_USER}:${NGINX_USER} ${FILES_DIR} ${DB_DIR} ${DIST_DIR}
+ && chown -R ${NGINX_USER}:${NGINX_USER} ${FILES_DIR} ${DB_DIR} ${DIST_DIR}
 
-# Runtime dirs for nginx
 RUN mkdir -p /run/nginx /var/cache/nginx \
-  && chown -R ${NGINX_USER}:${NGINX_USER} /run/nginx /var/cache/nginx
+ && chown -R ${NGINX_USER}:${NGINX_USER} /run/nginx /var/cache/nginx
 
-# Nginx configuration
 COPY docker/nginx.conf /etc/nginx/nginx.conf
 
-# PHP-FPM configuration tweaks: listen on 127.0.0.1:9000 and run as nginx user
-RUN sed -i 's|^;*listen = .*|listen = 127.0.0.1:9000|' /etc/php${PHP_V}/php-fpm.d/www.conf \
- && sed -i "s|^user = .*|user = ${NGINX_USER}|" /etc/php${PHP_V}/php-fpm.d/www.conf \
- && sed -i "s|^group = .*|group = ${NGINX_USER}|" /etc/php${PHP_V}/php-fpm.d/www.conf \
- && sed -i 's|^;*clear_env = .*|clear_env = no|' /etc/php${PHP_V}/php-fpm.d/www.conf \
- && sed -i 's|^;*catch_workers_output = .*|catch_workers_output = yes|' /etc/php${PHP_V}/php-fpm.d/www.conf
+# Alpine keeps the pool config in php-fpm.d and extra ini files in conf.d.
+# A later file overrides the [www] pool from www.conf.
+RUN printf "[www]\nuser = nginx\ngroup = nginx\nlisten = 127.0.0.1:9000\nclear_env = no\ncatch_workers_output = yes\npm = dynamic\npm.max_children = 10\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 3\n" \
+    > /etc/php${PHP_V}/php-fpm.d/zz-wavee.conf
 
-# Increase PHP upload limits for development
-RUN printf "upload_max_filesize=128M\npost_max_size=128M\nmemory_limit=256M\nmax_file_uploads=100\n" \
+RUN printf "upload_max_filesize=200M\npost_max_size=400M\nmemory_limit=512M\nmax_file_uploads=100\nexpose_php=Off\ndisplay_errors=Off\nlog_errors=On\ncgi.fix_pathinfo=0\nsession.cookie_httponly=1\nsession.cookie_samesite=Lax\nmax_execution_time=120\nmax_input_time=300\n; On the same filesystem as the file storage, so move_uploaded_file is a\n; rename instead of a cross-filesystem copy (the dir is created by the\n; entrypoint; the dotfile rule 404s it at the web server).\nupload_tmp_dir=/var/www/files/.tmp\n" \
     > /etc/php${PHP_V}/conf.d/99-uguu.ini
 
-# Entrypoint to run php-fpm and nginx together
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# Expose HTTP port
 EXPOSE 8080
 
-# Healthcheck: ensure Nginx answers on port 8080
 HEALTHCHECK --interval=30s --timeout=5s --retries=5 CMD curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

@@ -6,12 +6,29 @@
         </div>
         <div class="alert alert-info">
             <section>
-                <h3>Endpoint</h3>
-                <p>You may POST an array of files to&nbsp;<b>https://<%= DOMAIN %>/upload</b>, by default you will get a json response.</p>
-                <p>If you want a response in something else than json you add a flag to specify what format you want, for example&nbsp;<b>https://<%= DOMAIN %>/upload?output=csv</b>.</p>
-                <p>Valid response types are: json, csv, text, html and gyazo.</p>
-                <h3>Curl Example</h3>
-                <p><kbd>curl -i -F files[]=@yourfile.jpeg https://<%= DOMAIN %>/upload</kbd></p>
+                <h3>～endpoint～</h3>
+                <p>POST an array of files to&#32;<b>https://<%= DOMAIN %>/upload.php</b>. The response is JSON by default.</p>
+                <p>Add an&#32;<b>output</b>&#32;query parameter for another format, for example&#32;<b>https://<%= DOMAIN %>/upload.php?output=csv</b>&#32;and valid types are json, csv, text, html and gyazo</p>
+
+                <h3>～expiry～</h3>
+                <p>Every file is deleted automatically after&#32;<b><%= expireTime %>&#32;<%= expireTimeUnit %></b>&#32;and there is no account and no delete endpoint</p>
+
+                <h3>～curl example～</h3>
+                <p><kbd>curl -i -F "files[]=@myfile" https://<%= DOMAIN %>/upload.php</kbd></p>
+
+                <h3>～large files～</h3>
+                <p>Cloudflare rejects request bodies larger than&#32;<b>100 MB</b>, so files up to&#32;<b><%= max_upload_size %>&#32;MiB</b>&#32;are sent in pieces, split the file into chunks of at most&#32;<b>90 MiB</b>&#32;and POST each one to the same endpoint with an extra&#32;<b>uguu_chunk</b>&#32;field</p>
+                <p><kbd>{"id":"a1b2c3d4e5f6a7b8","index":0,"total":3,"name":"big.bin","type":"application/octet-stream","size":209715200}</kbd></p>
+                <p><b>id</b>&#32;is a random hex string, the same for every chunk of one file,&#32;<b>index</b>&#32;is the chunk number starting at 0,&#32;<b>total</b>&#32;is the number of chunks,&#32;<b>name</b>&#32;is the original file name, and&#32;<b>size</b>&#32;is the size of the whole file in bytes, and the chunk itself goes in the usual&#32;<b>files[]</b>&#32;field</p>
+                <p>Every chunk but the last is answered with&#32;<kbd>{"success":true,"chunk":{"received":1,"total":3}}</kbd> and the last chunk returns the assembled file, exactly like a normal upload</p>
+                <p>Send the chunks in order, one at a time, each request must stay under&#32;<b>90 MiB</b>, chunks of one file must come from the same IP, and chunk uploads are rate limited separately from regular uploads</p>
+
+                <h3>～deleting a file～</h3>
+                <p>Every upload is answered with a secret&#32;<b>delete</b>&#32;token</p>
+                <p><kbd>{"success":true,"files":[{"url":"https://uguu.wavee.ovh/files/oOyFgGZtkm","size":11,"delete":{"token":"9f86d0...","url":"https://uguu.wavee.ovh/delete.php?token=9f86d0..."}}]}</kbd></p>
+                <p>to remove the file, POST the token back:</p>
+                <p><kbd>curl -X POST -d "token=9f86d0..." https://uguu.wavee.ovh/delete.php</kbd></p>
+                <p>The answer is&#32;<kbd>{"success":true,"deleted":"oOyFgGZtkm"}</kbd>&#32;when the file is gone, the token is 256 bits of randomness and only its hash is stored, so it cannot be guessed or reused for another file, and opening the delete URL in a browser shows a confirmation page instead of deleting anything, which makes it safe to share
             </section>
         </div>
 <%- include('./partials/footer.ejs'); %>

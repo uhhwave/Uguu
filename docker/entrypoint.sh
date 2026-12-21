@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# wavee.ovh override of Uguu's entrypoint.
+#
+# Only change from upstream: the PHP upload_tmp_dir (/var/www/files/.tmp,
+# see 99-uguu.ini) is created next to the uploads on the same filesystem so
+# move_uploaded_file() is a rename instead of a cross-filesystem copy.
 set -euo pipefail
 
 APP_DIR=${APP_DIR:-/app}
@@ -17,8 +22,9 @@ CONFIG_JSON="$DIST_DIR/config.json"
 if [ -r "$CONFIG_JSON" ]; then
   DB_PATH=$(jq -r '.DB_PATH // "/var/www/db/uguu.sq3"' "$CONFIG_JSON")
   FILES_ROOT=$(jq -r '.FILES_ROOT // "/var/www/files/"' "$CONFIG_JSON")
-  mkdir -p "$(dirname "$DB_PATH")" "$FILES_ROOT"
-  chown -R "$NGINX_USER":"$NGINX_USER" "$(dirname "$DB_PATH")" "$FILES_ROOT" || true
+  UPLOAD_TMP="${FILES_ROOT%/}/.tmp"
+  mkdir -p "$(dirname "$DB_PATH")" "$FILES_ROOT" "$UPLOAD_TMP"
+  chown -R "$NGINX_USER":"$NGINX_USER" "$(dirname "$DB_PATH")" "$FILES_ROOT" "$UPLOAD_TMP" || true
   if [ ! -f "$DB_PATH" ]; then
     echo "Initializing SQLite database at $DB_PATH"
     SQLITE_SCHEMA="$APP_DIR/src/static/dbSchemas/sqlite_schema.sql"

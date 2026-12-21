@@ -196,7 +196,7 @@ class Upload extends Response
             }
             if (!$this->Connector->CONFIG['BENCHMARK_MODE']) {
                 if (
-                    !move_uploaded_file(
+                    !$this->moveToStorage(
                         $this->FILE_INFO['TEMP_NAME'],
                         $this->Connector->CONFIG['FILES_ROOT'] .
                       $this->FILE_INFO['FILENAME'],
@@ -417,5 +417,35 @@ class Upload extends Response
             $this->Connector->CONFIG['FILES_RETRIES']--;
         } while ($this->Connector->dbCheckNameExists($NEW_NAME));
         return $NEW_NAME;
+    }
+
+    /**
+     * Moves a finished upload to its final location.
+     *
+     * Regular uploads are moved with move_uploaded_file(). Files that were
+     * reassembled from chunks are not "uploaded files" as far as PHP is
+     * concerned, so those are moved with rename() (copy() as a fallback).
+     *
+     * @param string $source
+     * @param string $destination
+     *
+     * @return bool
+     */
+    private function moveToStorage(string $source, string $destination): bool
+    {
+        // move_uploaded_file() only works on real HTTP uploads. Calling it on
+        // anything else raises a warning, and Uguu turns every warning into a
+        // 500 page, so it must only be used when it can actually work.
+        if (is_uploaded_file($source) && @move_uploaded_file($source, $destination)) {
+            return true;
+        }
+        if (@rename($source, $destination)) {
+            return true;
+        }
+        if (@copy($source, $destination)) {
+            @unlink($source);
+            return true;
+        }
+        return false;
     }
 }

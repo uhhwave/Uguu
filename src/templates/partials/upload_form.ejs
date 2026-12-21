@@ -1,6 +1,61 @@
-<form id="upload-form" enctype="multipart/form-data" method="post" action="upload?output=html" class="js">
-    <button id="upload-btn" class="btn" type="button">Drop or paste file(s)</button>
-    <input type="file" id="upload-input" name="files[]" multiple data-max-size="<%= max_upload_size %>MiB">
-    <input type="submit" value="Submit">
+<form id="upload-form" enctype="multipart/form-data" method="post" action="upload.php?output=html">
+    <button id="upload-btn" class="btn dropzone" type="button">
+        <span class="dropzone-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4"/>
+                <path d="m7 9 5-5 5 5"/>
+                <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+            </svg>
+            drop or paste file(s) here
+        </span>
+        <span class="dropzone-hint">or click to browse</span>
+    </button>
+    <div class="paste-mode-control">
+        <button id="paste-mode-toggle" class="paste-mode-toggle" type="button" aria-expanded="false" aria-controls="paste-editor">
+            paste text or code
+        </button>
+    </div>
+    <section id="paste-editor" class="paste-editor" aria-labelledby="paste-editor-title" hidden>
+        <div class="paste-editor-heading">
+            <div>
+                <h2 id="paste-editor-title">new paste</h2>
+                <p>1 MiB max ~ expires with the upload ~ anyone with the link can read it</p>
+            </div>
+        </div>
+        <label class="paste-field-label" for="paste-title" autocapitalize="off">title <span>(optional)</span></label>
+        <input id="paste-title" class="paste-title" type="text" placeholder="untitled paste" maxlength="100" autocomplete="off" spellcheck="false">
+        <label class="paste-field-label" for="paste-content" autocapitalize="off">your text</label>
+        <textarea id="paste-content" class="paste-content" placeholder="paste or type anything here…" spellcheck="false" autocapitalize="off"></textarea>
+        <div class="paste-editor-footer">
+            <span id="paste-stats" class="paste-stats">0 characters ~ 0 lines ~ 0 B</span>
+            <span class="paste-shortcut"><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to upload</span>
+        </div>
+        <div class="paste-editor-actions">
+            <button id="paste-upload" class="paste-upload" type="button" disabled>upload paste</button>
+            <button id="paste-clear" class="paste-clear" type="button" disabled>clear</button>
+            <span id="paste-status" class="paste-status" role="status" aria-live="polite"></span>
+        </div>
+    </section>
+    <input type="file" id="upload-input" name="files[]" multiple data-max-size="<%= max_upload_size %>" data-expire-time="<%= expireTime %>" data-expire-unit="<%= expireTimeUnit %>">
+    <input type="submit" value="upload">
 </form>
-<ul id="upload-filelist"></ul>
+<div id="upload-results-head" class="upload-results-head" hidden>
+    <span id="upload-results-count"></span>
+    <button id="copy-all-btn" type="button" class="upload-clipboard-btn" hidden>copy links</button>
+</div>
+<ul id="upload-filelist" aria-live="polite"></ul>
+<div id="upload-toast" class="upload-toast" role="status" aria-live="polite" hidden></div>
+
+<section id="recent-uploads" class="recent-uploads" aria-labelledby="recent-heading" hidden>
+    <div class="recent-head">
+        <h2 id="recent-heading">recent uploads <span id="recent-count" class="recent-count" hidden></span></h2>
+        <div class="recent-head-actions">
+            <button id="recent-toggle" type="button" class="recent-toggle" aria-label="show recent uploads" title="show recent uploads" aria-controls="recent-list" aria-expanded="false">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>
+            </button>
+            <button id="recent-clear" type="button" class="recent-clear" title="clear list;; uploaded files are not deleted">clear list</button>
+        </div>
+    </div>
+    <p class="recent-note">kept only in this browser ～ deleted or expired files are removed when checked</p>
+    <ul id="recent-list" hidden></ul>
+</section>

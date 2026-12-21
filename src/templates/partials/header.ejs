@@ -3,23 +3,134 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#e7e5dd">
     <style>
         body {
             opacity: 0;
         }
     </style>
-    <meta name="generator" content="Uguu <%= pkgVersion %>">
+    <meta name="generator" content="uguu <%= pkgVersion %>">
     <meta name="description" content="<%= SiteMetaInfo %>">
     <title><%= siteName %> &middot; <%= subTitle %></title>
     <script importance="high">
         (() => {
-            const g =<%- JSON.stringify(GRILLS) %>, r = g[Math.floor(Math.random() * g.length)];
-            document.documentElement.style.setProperty('--avif-bg', `url('img/grills/${r}.avif')`);
-            document.documentElement.style.setProperty('--png-bg', `url('img/grills/${r}.png')`);
-            document.head.insertAdjacentHTML('beforeend', `<link rel="preload" href="img/grills/${r}.avif" as="image" type="image/avif" fetchpriority="high" />`)
+            const root = document.documentElement;
+            root.classList.add('js');
+
+            const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+            let updateMascotTheme = () => {};
+            let savedTheme = null;
+            try {
+                savedTheme = window.localStorage.getItem('uguu-theme');
+            } catch {
+                // The system preference still works when storage is unavailable.
+            }
+            let selectedTheme = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : null;
+
+            const applyTheme = (theme) => {
+                root.dataset.theme = theme;
+                const themeColor = document.querySelector('meta[name="theme-color"]');
+                if (themeColor) {
+                    themeColor.content = theme === 'dark' ? '#1b1d22' : '#e7e5dd';
+                }
+                const toggle = document.getElementById('theme-toggle');
+                if (toggle) {
+                    toggle.textContent = theme === 'dark' ? 'light mode' : 'dark mode';
+                    toggle.setAttribute('aria-pressed', String(theme === 'dark'));
+                }
+                updateMascotTheme();
+            };
+
+            const followSystemTheme = () => {
+                if (selectedTheme === null) {
+                    applyTheme(systemTheme.matches ? 'dark' : 'light');
+                }
+            };
+            if (typeof systemTheme.addEventListener === 'function') {
+                systemTheme.addEventListener('change', followSystemTheme);
+            } else if (typeof systemTheme.addListener === 'function') {
+                systemTheme.addListener(followSystemTheme);
+            }
+            applyTheme(selectedTheme || (systemTheme.matches ? 'dark' : 'light'));
+
+            const setupThemeToggle = () => {
+                const toggle = document.getElementById('theme-toggle');
+                if (!toggle) {
+                    return;
+                }
+                applyTheme(root.dataset.theme || 'light');
+                toggle.addEventListener('click', () => {
+                    selectedTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+                    applyTheme(selectedTheme);
+                    try {
+                        window.localStorage.setItem('uguu-theme', selectedTheme);
+                    } catch {
+                        // The selected theme remains active for this page.
+                    }
+                });
+            };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', setupThemeToggle, { once: true });
+            } else {
+                setupThemeToggle();
+            }
+
+            // One catboy per page load. Dark-mode cutouts are paired in config.
+            const catboys = <%- JSON.stringify(CATBOYS || []) %>;
+            const darkCatboys = <%- JSON.stringify(DARK_CATBOYS || {}) %>;
+            if (catboys.length) {
+                const pick = catboys[Math.floor(Math.random() * catboys.length)];
+                const url = `img/catboys/${pick}`;
+                const darkUrl = darkCatboys[pick]
+                    ? `img/catboys/${darkCatboys[pick]}`
+                    : url;
+                const invertInDark = !darkCatboys[pick];
+                const initialUrl = root.dataset.theme === 'dark' ? darkUrl : url;
+                document.head.insertAdjacentHTML('beforeend',
+                    `<link rel="preload" href="${initialUrl}" as="image" fetchpriority="low" />`);
+                // This script runs in <head>, before the <img> exists.
+                const apply = () => {
+                    const mascot = document.querySelector('.mascot');
+                    if (!mascot) return;
+                    updateMascotTheme = () => {
+                        const isDark = root.dataset.theme === 'dark';
+                        const source = isDark ? darkUrl : url;
+                        if (mascot.getAttribute('src') !== source) {
+                            mascot.src = source;
+                        }
+                        mascot.classList.toggle('mascot-inverted', isDark && invertInDark);
+                    };
+                    updateMascotTheme();
+                };
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', apply, { once: true });
+                } else {
+                    apply();
+                }
+            }
         })();
     </script>
-    <link rel="preload" href="img/bg.avif" as="image" type="image/avif" fetchpriority="high"/>
+    <link rel="preload" href="fonts/NeueHaasDisplayRoman.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/NeueHaasDisplayBold.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/NeueHaasDisplayMedium.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="fonts.css">
     <link rel="preload" href="uguu.min.css" as="style" onload="this.rel='stylesheet'" fetchpriority="high"/>
+    <noscript><link rel="stylesheet" href="uguu.min.css"/></noscript>
 </head>
 <body>
+<img class="mascot" alt="" aria-hidden="true" decoding="async">
+<nav class="topbar" aria-label="Main navigation">
+    <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="<%= siteName %> home"><%= siteName %><span class="brand-tilde">~</span></a>
+        <ul class="nav-links">
+            <li><a href="/">upload</a></li>
+            <li><a href="/api.html">API</a></li>
+            <li><a href="/faq.html">FAQ</a></li>
+            <li><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle dark mode" aria-pressed="false">dark mode</button></li>
+            <% if (showGithub) { %>
+                <li><a href="https://github.com/nokonoko/uguu" rel="noopener noreferrer">GitHub</a></li>
+            <% } %>
+        </ul>
+    </div>
+</nav>
