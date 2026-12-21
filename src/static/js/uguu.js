@@ -22,6 +22,14 @@
 document.addEventListener('DOMContentLoaded', () => {
     let uploadedFiles = [];
     let uploadToastTimer = null;
+    const uploadStats = new WeakMap();
+    let uploadBatch = [];
+    let overallRate = {at: 0, loaded: 0, speed: 0};
+    let overallHideTimer = null;
+    const downloadJobs = new Map();
+    let downloadBatch = [];
+    let downloadBatchTimer = null;
+    let downloadOverallRate = {at: 0, loaded: 0, speed: 0};
     const PASTE_MAX_BYTES = 1024 * 1024;
     const pasteEligibilityByRow = new WeakMap();
 
@@ -47,6 +55,27 @@ document.addEventListener('DOMContentLoaded', () => {
         const power = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
         const value = bytes / Math.pow(1024, power);
         return `${value >= 10 || power === 0 ? Math.round(value) : value.toFixed(1)} ${units[power]}`;
+    };
+
+    /**
+     * Formats a duration in seconds for an upload ETA.
+     *
+     * @param {number} seconds
+     * @return {string}
+     */
+    const formatDuration = (seconds) => {
+        if (!isFinite(seconds) || seconds <= 0) {
+            return '';
+        }
+        const total = Math.ceil(seconds);
+        if (total < 60) {
+            return `${total}s`;
+        }
+        const minutes = Math.floor(total / 60);
+        if (minutes < 60) {
+            return `${minutes}m ${total % 60}s`;
+        }
+        return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
     };
 
     /**
@@ -1068,14 +1097,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
         for (const entry of entries) {
             const item = document.createElement('li');
+            const recentName = entry.n || entry.u.replace(/.*?:\/\//g, '');
+            item.dataset.downloadSize = String(entry.s || 0);
 
             const link = document.createElement('a');
             link.className = 'recent-name';
             link.href = entry.u;
             link.target = '_BLANK';
             link.rel = 'noopener';
-            link.textContent = entry.n || entry.u.replace(/.*?:\/\//g, '');
+            link.textContent = recentName;
             link.title = entry.u;
+            bindDownloadLink(link, item, recentName);
             item.appendChild(link);
 
             const meta = document.createElement('span');
@@ -1202,6 +1234,144 @@ document.addEventListener('DOMContentLoaded', () => {
         error.textContent = message;
         row.appendChild(error);
         row.classList.add('error');
+        row.dataset.uploadFailed = '1';
+        row.dataset.uploadState = 'failed';
+        const detail = row.querySelector('.file-progress-detail');
+        if (detail) {
+            detail.remove();
+        }
+        updateOverall();
+    };
+
+    /**
+     * Updates the single summary bar above the file list.
+     */
+    const updateOverall = () => {
+        const panel = document.getElementById('upload-overall');
+        const bar = document.getElementById('upload-overall-bar');
+        const text = document.getElementById('upload-overall-text');
+        if (!panel || !bar || !text) {
+            return;
+        }
+        const rows = uploadBatch.filter((row) => row.isConnected);
+        let total = 0;
+        let loaded = 0;
+        let active = 0;
+        let failed = 0;
+        rows.forEach((row) => {
+            if (row.dataset.uploadState === 'failed') {
+                failed += 1;
+                return;
+            }
+            const size = Math.max(0, Number(row.dataset.uploadSize || 0));
+            const done = Math.min(size, Math.max(0, Number(row.dataset.uploadLoaded || 0)));
+            total += size;
+            loaded += done;
+            if (done < size) {
+                active += 1;
+            }
+        });
+        if (total <= 0) {
+            panel.hidden = true;
+            overallRate = {at: 0, loaded: 0, speed: 0};
+            return;
+        }
+        const now = performance.now();
+        if (active === 0) {
+            overallRate = {at: 0, loaded: 0, speed: 0};
+        } else if (!overallRate.at) {
+            overallRate = {at: now, loaded, speed: 0};
+        } else if (now - overallRate.at >= 250) {
+            const seconds = (now - overallRate.at) / 1000;
+            const delta = loaded - overallRate.loaded;
+            if (delta >= 0 && seconds > 0) {
+                const instant = delta / seconds;
+                overallRate.speed = overallRate.speed > 0
+                    ? overallRate.speed * 0.65 + instant * 0.35
+                    : instant;
+            }
+            overallRate.at = now;
+            overallRate.loaded = loaded;
+        }
+        const percent = Math.min(100, Math.floor((loaded / total) * 100));
+        panel.hidden = false;
+        bar.setAttribute('value', percent);
+        let message = `${percent}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+        if (active > 0) {
+            message += ` · ${active} uploading`;
+            if (overallRate.speed > 0) {
+                message += ` · ${formatSize(overallRate.speed)}/s`;
+                const eta = (total - loaded) / overallRate.speed;
+                if (eta > 0.5) {
+                    message += ` · ${formatDuration(eta)} left`;
+                }
+            }
+        }
+        if (failed > 0) {
+            message += ` · ${failed} failed`;
+        }
+        if (active === 0) {
+            message += failed > 0 ? ' · finished with errors' : ' · done';
+        }
+        text.textContent = message;
+        window.clearTimeout(overallHideTimer);
+        if (active === 0) {
+            overallHideTimer = window.setTimeout(() => {
+                panel.hidden = true;
+            }, 2500);
+        }
+    };
+
+    /**
+     * Updates one row's progress bar, percentage, speed and ETA.
+     *
+     * @param {HTMLElement} row
+     * @param {number} loaded bytes uploaded so far across all chunks
+     * @param {number} size total file size
+     */
+    const updateRowProgress = (row, loaded, size) => {
+        const bar = row.querySelector('.file-progress');
+        const percentIndicator = row.querySelector('.progress-percent');
+        const detail = row.querySelector('.file-progress-detail');
+        const safeSize = Math.max(1, size);
+        const clamped = Math.max(0, Math.min(loaded, safeSize));
+        const progressPercent = Math.min(100, Math.floor((clamped / safeSize) * 100));
+        if (bar) {
+            bar.setAttribute('value', progressPercent);
+        }
+        if (percentIndicator) {
+            percentIndicator.textContent = `${progressPercent}%`;
+        }
+        row.dataset.uploadLoaded = String(clamped);
+        const now = performance.now();
+        let stat = uploadStats.get(row);
+        if (!stat) {
+            stat = {at: now, loaded: clamped, speed: 0};
+            uploadStats.set(row, stat);
+        } else if (now - stat.at >= 250) {
+            const seconds = (now - stat.at) / 1000;
+            const delta = clamped - stat.loaded;
+            if (delta >= 0 && seconds > 0) {
+                const instant = delta / seconds;
+                stat.speed = stat.speed > 0
+                    ? stat.speed * 0.65 + instant * 0.35
+                    : instant;
+            }
+            stat.at = now;
+            stat.loaded = clamped;
+        }
+        if (detail) {
+            const parts = [`${formatSize(clamped)} / ${formatSize(safeSize)}`];
+            if (stat.speed > 0) {
+                parts.push(`${formatSize(stat.speed)}/s`);
+                const eta = (safeSize - clamped) / stat.speed;
+                if (eta > 0.5) {
+                    parts.push(`${formatDuration(eta)} left`);
+                }
+            }
+            detail.textContent = parts.join(' · ');
+        }
+        updateOverall();
     };
 
     /**
@@ -1231,12 +1401,31 @@ document.addEventListener('DOMContentLoaded', () => {
         progressBar.setAttribute('max', '100');
         progressBar.setAttribute('value', '0');
 
+        const detail = document.createElement('span');
+        detail.className = 'file-progress-detail';
+        detail.textContent = `0 B / ${formatSize(file.size)}`;
+
+        row.dataset.uploadSize = String(file.size);
+        row.dataset.uploadLoaded = '0';
+        row.dataset.uploadState = 'uploading';
+
+        // Keep one aggregate bar per upload session. A new batch starts once
+        // everything from the previous batch has finished, so old result rows
+        // still on screen do not make the next upload start near 100%.
+        if (!uploadBatch.some((candidate) => candidate.isConnected && candidate.dataset.uploadState === 'uploading')) {
+            uploadBatch = [];
+        }
+        uploadBatch.push(row);
+
         row.appendChild(name);
         row.appendChild(size);
         row.appendChild(progressBar);
         row.appendChild(progressIndicator);
+        row.appendChild(detail);
 
         document.getElementById('upload-filelist').appendChild(row);
+        window.clearTimeout(overallHideTimer);
+        updateOverall();
         return row;
     };
 
@@ -1294,22 +1483,6 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     /**
-     * Updates the page while the file is being uploaded.
-     *
-     * @param {ProgressEvent} evt
-     */
-    const handleUploadProgress = (evt) => {
-        const xhr = evt.target;
-        const bar = xhr.bar;
-        const percentIndicator = xhr.percent;
-
-        if (evt.lengthComputable) {
-            const progressPercent = Math.floor((evt.loaded / evt.total) * 100);
-            bar.setAttribute('value', progressPercent);
-            percentIndicator.textContent = `${progressPercent}%`;
-        }
-    };
-    /**
      * Creates a button that copies all links from successfully uploaded files.
      */
     const updateUploadResultsHeader = () => {
@@ -1365,6 +1538,10 @@ document.addEventListener('DOMContentLoaded', () => {
         bar.style.visibility = 'hidden';
         row.removeChild(bar);
         row.removeChild(percentIndicator);
+        const detail = row.querySelector('.file-progress-detail');
+        if (detail) {
+            detail.remove();
+        }
         const respStatus = xhr.status;
 
         const url = document.createElement('span');
@@ -1387,6 +1564,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 link.href = fileUrl;
                 link.target = "_BLANK";
                 url.appendChild(link);
+                const nameEl = row.querySelector('.file-name');
+                bindDownloadLink(link, row, nameEl ? nameEl.textContent : '');
                 uploadedFiles.push(fileUrl);
                 updateUploadResultsHeader();
 
@@ -1424,7 +1603,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     meta.appendChild(del);
                 }
 
-                const nameEl = row.querySelector('.file-name');
                 rememberUpload(fileUrl, info, nameEl ? nameEl.textContent : '');
                 const pasteEligibility = pasteEligibilityByRow.get(row);
                 if (pasteEligibility) {
@@ -1473,6 +1651,17 @@ document.addEventListener('DOMContentLoaded', () => {
             link.textContent = description;
             url.appendChild(link);
         }
+        if (!uploadSucceeded) {
+            row.dataset.uploadFailed = '1';
+            row.dataset.uploadState = 'failed';
+        } else {
+            row.dataset.uploadState = 'done';
+            if (row.dataset.uploadSize) {
+                row.dataset.uploadLoaded = row.dataset.uploadSize;
+            }
+        }
+        window.clearTimeout(overallHideTimer);
+        updateOverall();
         return uploadSucceeded;
     };
 
@@ -1532,9 +1721,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!evt.lengthComputable) {
                 return;
             }
-            const progressPercent = Math.min(100, Math.floor(((start + evt.loaded) / size) * 100));
-            bar.setAttribute('value', progressPercent);
-            percentIndicator.textContent = `${progressPercent}%`;
+            updateRowProgress(row, start + evt.loaded, size);
         };
 
         xhr.addEventListener('load', () => {
@@ -1588,6 +1775,469 @@ document.addEventListener('DOMContentLoaded', () => {
         const total = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
         const meta = total > 1 ? { id: makeChunkId() } : null;
         sendPart(file, row, meta, 0, total, onComplete);
+    };
+
+    /**
+     * Hands a finished Blob to the browser's regular download flow.
+     *
+     * @param {Blob} blob
+     * @param {string} filename
+     */
+    const saveBlob = (blob, filename) => {
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = filename || 'download';
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+    };
+
+    /**
+     * Updates one active download row with bytes, speed and ETA.
+     *
+     * @param {Object} job
+     */
+    const updateDownloadUI = (job) => {
+        const percent = job.total > 0
+            ? Math.min(100, Math.floor((job.loaded / job.total) * 100))
+            : null;
+        if (percent === null) {
+            job.bar.removeAttribute('value');
+            job.percent.textContent = '…';
+        } else {
+            job.bar.setAttribute('value', String(percent));
+            job.percent.textContent = `${percent}%`;
+        }
+
+        const now = performance.now();
+        if (!job.rateAt) {
+            job.rateAt = now;
+            job.rateLoaded = job.loaded;
+        } else if (now - job.rateAt >= 250) {
+            const seconds = (now - job.rateAt) / 1000;
+            const delta = job.loaded - job.rateLoaded;
+            if (delta >= 0 && seconds > 0) {
+                const instant = delta / seconds;
+                job.speed = job.speed > 0
+                    ? job.speed * 0.65 + instant * 0.35
+                    : instant;
+            }
+            job.rateAt = now;
+            job.rateLoaded = job.loaded;
+        }
+
+        const parts = [];
+        if (job.total > 0) {
+            parts.push(`${formatSize(job.loaded)} / ${formatSize(job.total)}`);
+        } else {
+            parts.push(formatSize(job.loaded));
+        }
+        if (job.speed > 0) {
+            parts.push(`${formatSize(job.speed)}/s`);
+            if (job.total > 0) {
+                const eta = (job.total - job.loaded) / job.speed;
+                if (eta > 0.5) {
+                    parts.push(`${formatDuration(eta)} left`);
+                }
+            }
+        }
+        job.detail.textContent = parts.join(' · ');
+        updateDownloadOverall();
+    };
+
+    /**
+     * Updates the aggregate bar for all downloads started in this batch.
+     */
+    const updateDownloadOverall = () => {
+        const panel = document.getElementById('download-overall');
+        const bar = document.getElementById('download-overall-bar');
+        const text = document.getElementById('download-overall-text');
+        if (!panel || !bar || !text) {
+            return;
+        }
+
+        let total = 0;
+        let loaded = 0;
+        let active = 0;
+        let failed = 0;
+        let unknownTotal = false;
+        downloadBatch.forEach((job) => {
+            if (job.state === 'failed') {
+                failed += 1;
+                return;
+            }
+            if (job.state === 'cancelled') {
+                return;
+            }
+            const jobTotal = job.total > 0 ? job.total : 0;
+            const jobLoaded = job.state === 'done' && jobTotal > 0
+                ? jobTotal
+                : Math.min(job.loaded, jobTotal > 0 ? jobTotal : job.loaded);
+            if (jobTotal > 0) {
+                total += jobTotal;
+                loaded += jobLoaded;
+            } else {
+                unknownTotal = true;
+                loaded += job.loaded;
+            }
+            if (job.state === 'active') {
+                active += 1;
+            }
+        });
+
+        window.clearTimeout(downloadBatchTimer);
+        if (active === 0 && total <= 0 && failed === 0) {
+            panel.hidden = true;
+            downloadBatch = [];
+            downloadOverallRate = {at: 0, loaded: 0, speed: 0};
+            return;
+        }
+
+        const now = performance.now();
+        if (active === 0) {
+            downloadOverallRate = {at: 0, loaded: 0, speed: 0};
+        } else if (!downloadOverallRate.at) {
+            downloadOverallRate = {at: now, loaded, speed: 0};
+        } else if (now - downloadOverallRate.at >= 250) {
+            const seconds = (now - downloadOverallRate.at) / 1000;
+            const delta = loaded - downloadOverallRate.loaded;
+            if (delta >= 0 && seconds > 0) {
+                const instant = delta / seconds;
+                downloadOverallRate.speed = downloadOverallRate.speed > 0
+                    ? downloadOverallRate.speed * 0.65 + instant * 0.35
+                    : instant;
+            }
+            downloadOverallRate.at = now;
+            downloadOverallRate.loaded = loaded;
+        }
+
+        panel.hidden = false;
+        let message = '';
+        if (active > 0 && (unknownTotal || total <= 0)) {
+            bar.removeAttribute('value');
+            message = `${formatSize(loaded)} downloaded · ${active} downloading`;
+            if (downloadOverallRate.speed > 0) {
+                message += ` · ${formatSize(downloadOverallRate.speed)}/s`;
+            }
+        } else if (total > 0 && !unknownTotal) {
+            const percent = Math.min(100, Math.floor((loaded / total) * 100));
+            bar.setAttribute('value', String(percent));
+            message = `${percent}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+            if (active > 0) {
+                message += ` · ${active} downloading`;
+                if (downloadOverallRate.speed > 0) {
+                    message += ` · ${formatSize(downloadOverallRate.speed)}/s`;
+                    const eta = (total - loaded) / downloadOverallRate.speed;
+                    if (eta > 0.5) {
+                        message += ` · ${formatDuration(eta)} left`;
+                    }
+                }
+            } else {
+                message += failed > 0 ? ' · finished with errors' : ' · done';
+            }
+        } else {
+            bar.setAttribute('value', '0');
+            message = failed === 1 ? 'download failed' : `${failed} downloads failed`;
+        }
+        if (failed > 0 && active > 0) {
+            message += ` · ${failed} failed`;
+        }
+        text.textContent = message;
+
+        if (active === 0) {
+            downloadBatchTimer = window.setTimeout(() => {
+                downloadBatch = [];
+                panel.hidden = true;
+                downloadOverallRate = {at: 0, loaded: 0, speed: 0};
+            }, 2500);
+        }
+    };
+
+    /**
+     * Finishes a download job and leaves a short status line in its row.
+     *
+     * @param {Object} job
+     * @param {string} state done, failed or cancelled
+     * @param {string} [message]
+     */
+    const finishDownload = (job, state, message) => {
+        if (job.finished) {
+            return;
+        }
+        job.finished = true;
+        job.state = state;
+        if (job.cancelButton) {
+            job.cancelButton.remove();
+            job.cancelButton = null;
+        }
+        downloadJobs.delete(job.row);
+
+        if (state === 'done') {
+            if (job.total > 0) {
+                job.loaded = job.total;
+                job.bar.setAttribute('value', '100');
+                job.percent.textContent = '100%';
+            } else {
+                job.bar.removeAttribute('value');
+                job.percent.textContent = '100%';
+            }
+            job.detail.textContent = `saved · ${formatSize(job.loaded)}`;
+            job.cleanupTimer = window.setTimeout(() => job.ui.remove(), 3000);
+        } else {
+            job.ui.classList.add('error');
+            job.bar.style.display = 'none';
+            job.percent.style.display = 'none';
+            job.detail.textContent = state === 'cancelled'
+                ? 'download cancelled'
+                : `download failed: ${message || 'network error'}`;
+            job.cleanupTimer = window.setTimeout(() => job.ui.remove(), 4500);
+        }
+        updateDownloadOverall();
+    };
+
+    /**
+     * Streams one download into the chosen file (or a Blob fallback), keeping
+     * the row and aggregate progress bars up to date.
+     *
+     * @param {Object} job
+     * @param {string} url
+     * @param {string} filename
+     * @param {Promise|null} pickerPromise
+     */
+    const runDownload = async (job, url, filename, pickerPromise) => {
+        if (pickerPromise) {
+            try {
+                const handle = await pickerPromise;
+                if (job.controller.signal.aborted) {
+                    finishDownload(job, 'cancelled');
+                    return;
+                }
+                job.writable = await handle.createWritable();
+            } catch (error) {
+                if (job.controller.signal.aborted || (error && error.name === 'AbortError')) {
+                    finishDownload(job, 'cancelled');
+                    return;
+                }
+                // No usable save picker (permissions, iframe, policy): fall back to a Blob download.
+                job.writable = null;
+            }
+        }
+
+        try {
+            if (job.controller.signal.aborted) {
+                throw new DOMException('Aborted', 'AbortError');
+            }
+            const response = await fetch(url, {
+                signal: job.controller.signal,
+                credentials: 'same-origin',
+                cache: 'no-store'
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            const encoded = Boolean(response.headers.get('Content-Encoding'));
+            const headerLength = encoded ? NaN : Number.parseInt(response.headers.get('Content-Length') || '', 10);
+            const fallbackLength = Number(job.row.dataset.uploadSize || job.row.dataset.downloadSize || 0);
+            job.total = Number.isFinite(headerLength) && headerLength > 0
+                ? headerLength
+                : (fallbackLength > 0 ? fallbackLength : 0);
+            updateDownloadUI(job);
+
+            let blob = null;
+            if (response.body && typeof response.body.getReader === 'function') {
+                const reader = response.body.getReader();
+                if (job.writable) {
+                    while (true) {
+                        const {done, value} = await reader.read();
+                        if (done) {
+                            break;
+                        }
+                        if (value && value.byteLength) {
+                            await job.writable.write(value);
+                            job.loaded += value.byteLength;
+                            updateDownloadUI(job);
+                        }
+                        if (job.controller.signal.aborted) {
+                            throw new DOMException('Aborted', 'AbortError');
+                        }
+                    }
+                    await job.writable.close();
+                    job.writable = null;
+                } else {
+                    const chunks = [];
+                    while (true) {
+                        const {done, value} = await reader.read();
+                        if (done) {
+                            break;
+                        }
+                        if (value && value.byteLength) {
+                            chunks.push(value);
+                            job.loaded += value.byteLength;
+                            updateDownloadUI(job);
+                        }
+                        if (job.controller.signal.aborted) {
+                            throw new DOMException('Aborted', 'AbortError');
+                        }
+                    }
+                    blob = new Blob(chunks, {
+                        type: response.headers.get('Content-Type') || 'application/octet-stream'
+                    });
+                }
+            } else {
+                const whole = await response.blob();
+                job.loaded = whole.size;
+                if (job.writable) {
+                    await job.writable.write(whole);
+                    await job.writable.close();
+                    job.writable = null;
+                } else {
+                    blob = whole;
+                }
+                updateDownloadUI(job);
+            }
+
+            if (job.total <= 0) {
+                job.total = job.loaded;
+            }
+            if (blob) {
+                saveBlob(blob, filename);
+            }
+            finishDownload(job, 'done');
+        } catch (error) {
+            if (job.writable) {
+                try {
+                    await job.writable.abort();
+                } catch (abortError) {
+                    // The stream is already gone.
+                }
+                job.writable = null;
+            }
+            if ((error && error.name === 'AbortError') || job.controller.signal.aborted) {
+                finishDownload(job, 'cancelled');
+                return;
+            }
+            finishDownload(job, 'failed', error && error.message ? error.message : 'network error');
+        }
+    };
+
+    /**
+     * Starts a download with progress feedback. The save picker (when present)
+     * is opened synchronously so the browser still sees a user gesture; older
+     * browsers fall back to a streamed Blob download.
+     *
+     * @param {string} url
+     * @param {HTMLElement} row
+     * @param {string} filename
+     */
+    const startDownload = (url, row, filename) => {
+        if (downloadJobs.has(row)) {
+            return;
+        }
+        const existing = row.querySelector('.download-progress');
+        if (existing) {
+            existing.remove();
+        }
+
+        const controller = new AbortController();
+        const wrap = document.createElement('div');
+        wrap.className = 'download-progress';
+        const bar = document.createElement('progress');
+        bar.className = 'file-progress';
+        bar.setAttribute('max', '100');
+        bar.setAttribute('value', '0');
+        const percent = document.createElement('span');
+        percent.className = 'progress-percent';
+        percent.textContent = '0%';
+        const detail = document.createElement('span');
+        detail.className = 'download-detail';
+        detail.textContent = 'preparing…';
+        const cancelButton = document.createElement('button');
+        cancelButton.type = 'button';
+        cancelButton.className = 'download-cancel';
+        cancelButton.textContent = 'cancel';
+        wrap.appendChild(bar);
+        wrap.appendChild(percent);
+        wrap.appendChild(detail);
+        wrap.appendChild(cancelButton);
+        row.appendChild(wrap);
+
+        const job = {
+            row,
+            ui: wrap,
+            bar,
+            percent,
+            detail,
+            cancelButton,
+            controller,
+            writable: null,
+            loaded: 0,
+            total: 0,
+            speed: 0,
+            rateAt: 0,
+            rateLoaded: 0,
+            state: 'active',
+            finished: false,
+            cleanupTimer: null
+        };
+        cancelButton.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            controller.abort();
+        });
+
+        if (!downloadBatch.some((candidate) => candidate.state === 'active')) {
+            downloadBatch = [];
+            downloadOverallRate = {at: 0, loaded: 0, speed: 0};
+        }
+        downloadBatch.push(job);
+        downloadJobs.set(row, job);
+        window.clearTimeout(downloadBatchTimer);
+        updateDownloadOverall();
+
+        let pickerPromise = null;
+        if (typeof window.showSaveFilePicker === 'function') {
+            try {
+                pickerPromise = window.showSaveFilePicker({suggestedName: filename || 'download'});
+            } catch (error) {
+                pickerPromise = null;
+            }
+        }
+        runDownload(job, url, filename, pickerPromise);
+    };
+
+    /**
+     * Intercepts plain left clicks on same-origin download links. Modifier
+     * clicks and right-click "Save link as" keep their native browser behavior.
+     *
+     * @param {HTMLAnchorElement} link
+     * @param {HTMLElement} row
+     * @param {string} filename
+     */
+    const bindDownloadLink = (link, row, filename) => {
+        link.addEventListener('click', (event) => {
+            if (
+                event.defaultPrevented || event.button !== 0 ||
+                event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+                typeof window.fetch !== 'function'
+            ) {
+                return;
+            }
+            let target;
+            try {
+                target = new URL(link.href, window.location.href);
+            } catch (error) {
+                return;
+            }
+            if (target.origin !== window.location.origin) {
+                return;
+            }
+            event.preventDefault();
+            startDownload(target.href, row, filename || 'download');
+        });
     };
 
     /**

@@ -1488,10 +1488,90 @@ a:active {
     font-variant-numeric: tabular-nums;
 }
 
+.transfer-overall {
+    max-width: 560px;
+    margin: 10px auto 0;
+    padding: 10px 14px;
+    border: 1px solid var(--wave-border);
+    border-radius: 8px;
+    background: var(--wave-surface);
+    color: var(--wave-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+    text-align: left;
+}
+
+.transfer-overall[hidden] {
+    display: none;
+}
+
+.transfer-overall-bar {
+    display: block;
+    width: 100%;
+    height: 7px;
+    margin-top: 6px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--wave-border);
+}
+
+.download-progress {
+    display: flex;
+    flex: 0 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 6px;
+    color: var(--wave-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.download-progress .file-progress {
+    width: 110px;
+    margin-top: 0;
+}
+
+.download-detail {
+    flex: 1 1 180px;
+    min-width: 0;
+    line-height: 1.4;
+}
+
+.download-progress.error .download-detail {
+    color: var(--wave-danger);
+}
+
+.download-cancel {
+    padding: 2px 7px;
+    border: 1px solid var(--wave-border);
+    border-radius: 5px;
+    background: var(--wave-surface);
+    color: var(--wave-muted);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.download-cancel:hover,
+.download-cancel:focus-visible {
+    border-color: var(--wave-danger);
+    color: var(--wave-danger);
+}
+
 .file-progress {
     width: 110px;
     height: 7px;
     margin-top: 7px;
+}
+
+.file-progress-detail {
+    flex: 0 0 100%;
+    margin-top: 2px;
+    color: var(--wave-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
 }
 
 progress[value]::-webkit-progress-bar {

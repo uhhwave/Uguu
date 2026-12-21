@@ -3,8 +3,9 @@
 /*
  * Private Uguu admin dashboard.
  * Access is disabled unless UGUU_ADMIN_PASSWORD is supplied by a Kubernetes
- * Secret. Upload metadata is available only for uploads made after tracking
- * starts.
+ * Secret. Upload metadata (original name, size, MIME) is available only for
+ * uploads made after this dashboard was installed. Uploader IPs are not
+ * recorded.
  */
 
 declare(strict_types=1);
@@ -274,6 +275,7 @@ function uguuAdminLoadData(): array
     $now = time();
     $files = [];
     $totalBytes = 0;
+    $metadataAvailable = false;
     $finfo = class_exists('finfo') ? new finfo(FILEINFO_MIME_TYPE) : null;
     foreach ($rows as $row) {
         $filename = (string) ($row['filename'] ?? '');
@@ -292,6 +294,9 @@ function uguuAdminLoadData(): array
             continue;
         }
         $meta = $metadata[$filename] ?? [];
+        if (($meta['original_name'] ?? '') !== '' || ($meta['client_mime'] ?? '') !== '') {
+            $metadataAvailable = true;
+        }
         $uploadedAt = uguuAdminTimestamp($meta['uploaded_at'] ?? $row['date'] ?? null);
         if ($uploadedAt === null) {
             $mtime = @filemtime($path);
@@ -300,10 +305,6 @@ function uguuAdminLoadData(): array
         $expiresAt = $uploadedAt + $expirySeconds;
         if ($expiresAt <= $now) {
             continue;
-        }
-        $ip = (string) ($meta['ip'] ?? 'unknown');
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
-            $ip = 'unknown';
         }
         $modifiedAt = @filemtime($path);
         $detectedMime = $finfo !== null ? @$finfo->file($path) : false;
@@ -314,7 +315,6 @@ function uguuAdminLoadData(): array
             'size' => (int) $size,
             'uploaded' => $uploadedAt,
             'expires' => $expiresAt,
-            'ip' => $ip,
             'url' => uguuAdminFileUrl($config, $filename),
             'extension' => pathinfo($filename, PATHINFO_EXTENSION),
             'client_mime' => (string) ($meta['client_mime'] ?? ''),
@@ -327,28 +327,6 @@ function uguuAdminLoadData(): array
     }
 
     usort($files, static fn(array $a, array $b): int => $b['uploaded'] <=> $a['uploaded']);
-    $ipActivity = [];
-    foreach ($files as $file) {
-        if ($file['ip'] === 'unknown') {
-            continue;
-        }
-        $ipActivity[$file['ip']][] = $file['uploaded'];
-    }
-
-    $suspiciousIps = [];
-    foreach ($ipActivity as $ip => $timestamps) {
-        sort($timestamps, SORT_NUMERIC);
-        $left = 0;
-        foreach ($timestamps as $right => $timestamp) {
-            while ($timestamp - $timestamps[$left] > 900) {
-                $left++;
-            }
-            if ($right - $left + 1 >= 10) {
-                $suspiciousIps[$ip] = true;
-                break;
-            }
-        }
-    }
 
     $oldestExpiry = null;
     foreach ($files as $file) {
@@ -361,9 +339,7 @@ function uguuAdminLoadData(): array
         'files' => $files,
         'total_bytes' => $totalBytes,
         'oldest_expiry' => $oldestExpiry,
-        'ip_activity' => $ipActivity,
-        'suspicious_ips' => $suspiciousIps,
-        'tracking_available' => count($ipActivity) > 0,
+        'metadata_available' => $metadataAvailable,
     ];
 }
 
@@ -1261,7 +1237,7 @@ try {
 } catch (Throwable $e) {
     http_response_code(500);
     $error = 'The dashboard could not read Uguu’s local database.';
-    $data = ['files' => [], 'total_bytes' => 0, 'oldest_expiry' => null, 'ip_activity' => [], 'suspicious_ips' => [], 'tracking_available' => false];
+    $data = ['files' => [], 'total_bytes' => 0, 'oldest_expiry' => null, 'metadata_available' => false];
 }
 $permanentError = '';
 try {
@@ -1276,7 +1252,6 @@ try {
 } catch (Throwable $e) {
     // Keep the default label when config.json is unavailable.
 }
-uasort($data['ip_activity'], static fn(array $a, array $b): int => count($b) <=> count($a));
 $previewFile = null;
 $previewContent = '';
 $previewTruncated = false;
@@ -1395,8 +1370,8 @@ sort($fileExtensions, SORT_NATURAL);
     <?php if ($success !== ''): ?><div class="notice" role="status"><?= uguuAdminEscape($success) ?></div><?php endif; ?>
     <?php if ($previewError !== ''): ?><div class="notice" role="alert"><?= uguuAdminEscape($previewError) ?></div><?php endif; ?>
     <div id="admin-status" class="admin-status" role="status" aria-live="polite" hidden></div>
-    <?php if (!$data['tracking_available']): ?>
-        <div class="notice">Upload metadata is available only for uploads made after this dashboard was installed. Older uploads may show unavailable original names, client MIME types, and IPs. Recorded metadata is removed when its file is deleted or expires.</div>
+    <?php if (!$data['metadata_available']): ?>
+        <div class="notice">Upload metadata is available only for uploads made after this dashboard was installed. Older uploads may show unavailable original names and client MIME types. Recorded metadata is removed when its file is deleted or expires.</div>
     <?php endif; ?>
     <?php if ($pendingDelete !== ''): ?>
         <section class="panel" aria-labelledby="delete-confirm-title">
@@ -1424,7 +1399,6 @@ sort($fileExtensions, SORT_NATURAL);
         <div class="card"><div class="label">Files stored</div><div class="value" id="files-count"><?= number_format(count($data['files'])) ?></div></div>
         <div class="card"><div class="label">Storage used</div><div class="value" id="storage-used" data-bytes="<?= (int) $data['total_bytes'] ?>"><?= uguuAdminEscape(uguuAdminFormatBytes($data['total_bytes'])) ?></div></div>
         <div class="card"><div class="label">Oldest expiry</div><div class="value" id="oldest-expiry" data-expiry="<?= $data['oldest_expiry'] !== null ? (int) $data['oldest_expiry'] : '' ?>" style="font-size:15px"><?= uguuAdminEscape(uguuAdminDate($data['oldest_expiry'])) ?></div></div>
-        <div class="card"><div class="label">Possible upload bursts</div><div class="value" id="suspicious-count"><?= number_format(count($data['suspicious_ips'])) ?></div></div>
     </section>
     <section class="panel" id="permanent">
         <h2>Permanent files (<span id="permanent-count"><?= number_format(count($permanent['files'])) ?></span> · <span id="permanent-size" data-bytes="<?= (int) $permanent['total_bytes'] ?>"><?= uguuAdminEscape(uguuAdminFormatBytes($permanent['total_bytes'])) ?></span>)</h2>
@@ -1509,9 +1483,9 @@ sort($fileExtensions, SORT_NATURAL);
         </section>
         <?php if ($data['files']): ?>
         <div id="file-table-wrap" class="table-wrap"><table>
-            <thead><tr><th>Select</th><th>Original filename</th><th>Stored filename</th><th>Public URL</th><th>Extension</th><th>Size</th><th>Uploaded</th><th>File modified</th><th>Expires</th><th>Uploader IP</th><th>Reported MIME</th><th>Detected MIME</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Select</th><th>Original filename</th><th>Stored filename</th><th>Public URL</th><th>Extension</th><th>Size</th><th>Uploaded</th><th>File modified</th><th>Expires</th><th>Reported MIME</th><th>Detected MIME</th><th>Actions</th></tr></thead>
             <tbody><?php foreach ($data['files'] as $file): ?>
-                <tr data-file-row data-filename="<?= uguuAdminEscape($file['name']) ?>" data-original-name="<?= uguuAdminEscape($file['original_name']) ?>" data-file-type="<?= uguuAdminEscape($file['category']) ?>" data-file-extension="<?= uguuAdminEscape(strtolower((string) $file['extension'])) ?>" data-size="<?= (int) $file['size'] ?>" data-uploaded="<?= (int) $file['uploaded'] ?>" data-expires="<?= (int) $file['expires'] ?>" data-ip="<?= uguuAdminEscape($file['ip']) ?>" data-search="<?= uguuAdminEscape($file['original_name'] . ' ' . $file['name'] . ' ' . $file['detected_mime'] . ' ' . $file['client_mime']) ?>">
+                <tr data-file-row data-filename="<?= uguuAdminEscape($file['name']) ?>" data-original-name="<?= uguuAdminEscape($file['original_name']) ?>" data-file-type="<?= uguuAdminEscape($file['category']) ?>" data-file-extension="<?= uguuAdminEscape(strtolower((string) $file['extension'])) ?>" data-size="<?= (int) $file['size'] ?>" data-uploaded="<?= (int) $file['uploaded'] ?>" data-expires="<?= (int) $file['expires'] ?>" data-search="<?= uguuAdminEscape($file['original_name'] . ' ' . $file['name'] . ' ' . $file['detected_mime'] . ' ' . $file['client_mime']) ?>">
                     <td><input class="row-select" type="checkbox" value="<?= uguuAdminEscape($file['name']) ?>" aria-label="Select <?= uguuAdminEscape($file['name']) ?>"></td>
                     <td title="<?= uguuAdminEscape($file['original_name'] !== '' ? $file['original_name'] : 'Not recorded for this upload') ?>"><?= uguuAdminEscape($file['original_name'] !== '' ? $file['original_name'] : 'Not recorded') ?></td>
                     <td title="<?= uguuAdminEscape($file['name']) ?>"><?= uguuAdminEscape($file['name']) ?></td>
@@ -1521,7 +1495,6 @@ sort($fileExtensions, SORT_NATURAL);
                     <td><?= uguuAdminEscape(uguuAdminDate($file['uploaded'])) ?></td>
                     <td><?= uguuAdminEscape(uguuAdminDate($file['modified'])) ?></td>
                     <td><?= uguuAdminEscape(uguuAdminDate($file['expires'])) ?></td>
-                    <td><?= uguuAdminEscape($file['ip']) ?></td>
                     <td><?= uguuAdminEscape($file['client_mime'] !== '' ? $file['client_mime'] : 'Not recorded') ?></td>
                     <td><?= uguuAdminEscape($file['detected_mime'] !== '' ? $file['detected_mime'] : 'Unknown') ?></td>
                     <td>
@@ -1541,23 +1514,6 @@ sort($fileExtensions, SORT_NATURAL);
         <?php endif; ?>
         <p id="empty-files" class="empty" <?= $data['files'] ? 'hidden' : '' ?>>No active uploads found.</p>
         <p id="filter-empty" class="empty" hidden>No uploads match these filters.</p>
-    </section>
-    <section class="panel">
-        <h2>Uploader IP activity</h2>
-        <p class="note">Possible burst means at least 10 active uploads from one IP in a 15-minute window. It’s a review hint, not a verdict.</p>
-        <?php if ($data['ip_activity']): ?>
-        <div id="ip-table-wrap" class="table-wrap"><table>
-            <thead><tr><th>IP address</th><th>Active files</th><th>Activity</th></tr></thead>
-            <tbody id="ip-activity-body"><?php foreach ($data['ip_activity'] as $ip => $timestamps): ?>
-                <tr data-ip-row data-ip="<?= uguuAdminEscape((string) $ip) ?>">
-                    <td><?= uguuAdminEscape((string) $ip) ?></td>
-                    <td data-ip-count="<?= count($timestamps) ?>"><?= number_format(count($timestamps)) ?></td>
-                    <td><span data-ip-activity class="<?= isset($data['suspicious_ips'][$ip]) ? 'flag' : '' ?>"><?= isset($data['suspicious_ips'][$ip]) ? 'possible burst' : 'normal' ?></span></td>
-                </tr>
-            <?php endforeach; ?></tbody>
-        </table></div>
-        <?php endif; ?>
-        <p id="ip-empty" class="empty" <?= $data['ip_activity'] ? 'hidden' : '' ?>>No IP history recorded yet.</p>
     </section>
 </main>
     <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description">
@@ -1590,9 +1546,6 @@ sort($fileExtensions, SORT_NATURAL);
         const filterEmpty = document.getElementById('filter-empty');
         const emptyFiles = document.getElementById('empty-files');
         const tableWrap = document.getElementById('file-table-wrap');
-        const ipTableWrap = document.getElementById('ip-table-wrap');
-        const ipActivityBody = document.getElementById('ip-activity-body');
-        const ipEmpty = document.getElementById('ip-empty');
         const status = document.getElementById('admin-status');
         const previewPanel = document.getElementById('preview-panel');
         const previewTitle = document.getElementById('preview-title');
@@ -1715,24 +1668,9 @@ sort($fileExtensions, SORT_NATURAL);
             const allRows = rows();
             const totalBytes = allRows.reduce((total, row) => total + Number(row.dataset.size || 0), 0);
             let oldest = null;
-            const activity = new Map();
             allRows.forEach((row) => {
                 const expires = Number(row.dataset.expires || 0);
                 if (expires > 0 && (oldest === null || expires < oldest)) oldest = expires;
-                const ip = row.dataset.ip;
-                if (ip && ip !== 'unknown') {
-                    if (!activity.has(ip)) activity.set(ip, []);
-                    activity.get(ip).push(Number(row.dataset.uploaded || 0));
-                }
-            });
-            const suspicious = new Set();
-            activity.forEach((timestamps, ip) => {
-                timestamps.sort((a, b) => a - b);
-                let left = 0;
-                timestamps.forEach((timestamp, right) => {
-                    while (timestamp - timestamps[left] > 900) left++;
-                    if (right - left + 1 >= 10) suspicious.add(ip);
-                });
             });
             document.getElementById('files-count').textContent = allRows.length.toLocaleString();
             document.getElementById('active-upload-count').textContent = allRows.length.toLocaleString();
@@ -1740,28 +1678,6 @@ sort($fileExtensions, SORT_NATURAL);
             document.getElementById('storage-used').dataset.bytes = String(totalBytes);
             document.getElementById('oldest-expiry').textContent = formatUtc(oldest);
             document.getElementById('oldest-expiry').dataset.expiry = oldest === null ? '' : String(oldest);
-            document.getElementById('suspicious-count').textContent = suspicious.size.toLocaleString();
-            if (ipActivityBody) {
-                Array.from(ipActivityBody.querySelectorAll('[data-ip-row]')).forEach((row) => {
-                    const timestamps = activity.get(row.dataset.ip);
-                    if (!timestamps) {
-                        row.remove();
-                        return;
-                    }
-                    const countCell = row.querySelector('[data-ip-count]');
-                    countCell.dataset.ipCount = String(timestamps.length);
-                    countCell.textContent = timestamps.length.toLocaleString();
-                    const badge = row.querySelector('[data-ip-activity]');
-                    const isSuspicious = suspicious.has(row.dataset.ip);
-                    badge.textContent = isSuspicious ? 'possible burst' : 'normal';
-                    badge.classList.toggle('flag', isSuspicious);
-                });
-                Array.from(ipActivityBody.querySelectorAll('[data-ip-row]'))
-                    .sort((a, b) => Number(b.querySelector('[data-ip-count]').dataset.ipCount) - Number(a.querySelector('[data-ip-count]').dataset.ipCount))
-                    .forEach((row) => ipActivityBody.appendChild(row));
-            }
-            if (ipTableWrap) ipTableWrap.hidden = activity.size === 0;
-            ipEmpty.hidden = activity.size !== 0;
         };
 
         const openDeleteDialog = (filenames) => {

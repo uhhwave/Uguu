@@ -65,7 +65,6 @@ function handleFiles(string $outputFormat, array $files): array
             uguuRecordUploadMeta(
                 $filename,
                 (int) ($entry['size'] ?? $files[$i]['size'] ?? 0),
-                uguuClientIp(),
                 (string) ($originalNames[$i] ?? ''),
                 (string) ($clientMimes[$i] ?? '')
             );
@@ -283,16 +282,16 @@ function uguuIssueDeleteToken(string $filename): ?string
 
 /**
  * Stores short-lived metadata for the private admin dashboard.
- * IP history is kept only while its upload exists and is removed on delete or
- * expiry. Failures must never turn a successful upload into an error.
+ * Only the original name, client MIME type and size are kept; uploader IPs are
+ * deliberately not recorded. Failures must never turn a successful upload into
+ * an error.
  *
  * @param string $filename
  * @param int    $size
- * @param string $ip
  * @param string $originalName
  * @param string $clientMime
  */
-function uguuRecordUploadMeta(string $filename, int $size, string $ip, string $originalName, string $clientMime): void
+function uguuRecordUploadMeta(string $filename, int $size, string $originalName, string $clientMime): void
 {
     if ($filename === '' || str_contains($filename, '/') || str_contains($filename, '\\') || str_contains($filename, '..')) {
         return;
@@ -303,13 +302,11 @@ function uguuRecordUploadMeta(string $filename, int $size, string $ip, string $o
         return;
     }
     try {
-        // why the fuck is this table additive? 
-        // it should be a single row per upload 
-        // not a history of all uploads
-        // but the original code does it this way so we keep it
+        // One row per stored upload. Older builds also kept the uploader IP;
+        // the migration below removes that column entirely.
         $db->exec(
             'CREATE TABLE IF NOT EXISTS uguu_admin_uploads (' .
-            'filename TEXT PRIMARY KEY, uploaded_at INTEGER NOT NULL, size INTEGER NOT NULL, ip TEXT NOT NULL, ' .
+            'filename TEXT PRIMARY KEY, uploaded_at INTEGER NOT NULL, size INTEGER NOT NULL, ' .
             'original_name TEXT, client_mime TEXT)'
         );
         $columns = [];
@@ -322,6 +319,29 @@ function uguuRecordUploadMeta(string $filename, int $size, string $ip, string $o
         if (!isset($columns['client_mime'])) {
             $db->exec('ALTER TABLE uguu_admin_uploads ADD COLUMN client_mime TEXT');
         }
+        if (isset($columns['ip'])) {
+            // Drop the old IP column and its stored values. Rebuilding is the
+            // portable way to remove a column in SQLite.
+            $db->beginTransaction();
+            try {
+                $db->exec(
+                    'CREATE TABLE uguu_admin_uploads_clean (' .
+                    'filename TEXT PRIMARY KEY, uploaded_at INTEGER NOT NULL, size INTEGER NOT NULL, ' .
+                    'original_name TEXT, client_mime TEXT)'
+                );
+                $db->exec(
+                    'INSERT OR REPLACE INTO uguu_admin_uploads_clean ' .
+                    '(filename, uploaded_at, size, original_name, client_mime) ' .
+                    'SELECT filename, uploaded_at, size, original_name, client_mime FROM uguu_admin_uploads'
+                );
+                $db->exec('DROP TABLE uguu_admin_uploads');
+                $db->exec('ALTER TABLE uguu_admin_uploads_clean RENAME TO uguu_admin_uploads');
+                $db->commit();
+            } catch (Throwable $e) {
+                $db->rollBack();
+                throw $e;
+            }
+        }
         $table = $db->prepare(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'uguu_admin_removals'"
         );
@@ -332,8 +352,8 @@ function uguuRecordUploadMeta(string $filename, int $size, string $ip, string $o
         }
         $stmt = $db->prepare(
             'INSERT OR REPLACE INTO uguu_admin_uploads ' .
-            '(filename, uploaded_at, size, ip, original_name, client_mime) ' .
-            'VALUES (:f, :t, :s, :i, :n, :m)'
+            '(filename, uploaded_at, size, original_name, client_mime) ' .
+            'VALUES (:f, :t, :s, :n, :m)'
         );
         $originalName = basename(str_replace('\\', '/', $originalName));
         $originalName = trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $originalName));
@@ -341,7 +361,6 @@ function uguuRecordUploadMeta(string $filename, int $size, string $ip, string $o
             ':f' => $filename,
             ':t' => time(),
             ':s' => max(0, $size),
-            ':i' => filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : 'unknown',
             ':n' => $originalName !== '' ? substr($originalName, 0, 255) : null,
             ':m' => $clientMime !== '' ? substr($clientMime, 0, 127) : null,
         ]);
@@ -478,15 +497,18 @@ function handleChunkedUpload(string $outputFormat): void
         }
     }
 
-    // Tie all chunks of one upload to the same uploader.
+    // Tie all chunks of one upload to the same uploader without writing the
+    // raw IP address to the staging directory. The client IP is still used
+    // transiently for rate-limit keys.
+    $ownerHash = hash('sha256', uguuClientIp());
     $ownerFile = $dir . '/.owner';
     if (is_file($ownerFile)) {
         $owner = @file_get_contents($ownerFile);
-        if ($owner !== false && trim($owner) !== uguuClientIp()) {
+        if ($owner !== false && trim($owner) !== $ownerHash) {
             uguuJson(403, ['success' => false, 'description' => 'Chunk upload belongs to someone else.']);
         }
     } else {
-        $written = uguuQuietly(static fn() => file_put_contents($ownerFile, uguuClientIp(), LOCK_EX));
+        $written = uguuQuietly(static fn() => file_put_contents($ownerFile, $ownerHash, LOCK_EX));
         if ($written === false) {
             uguuJson(500, ['success' => false, 'description' => 'Cannot write chunk metadata']);
         }

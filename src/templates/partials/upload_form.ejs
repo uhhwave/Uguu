@@ -39,9 +39,17 @@
     <input type="file" id="upload-input" name="files[]" multiple data-max-size="<%= max_upload_size %>" data-expire-time="<%= expireTime %>" data-expire-unit="<%= expireTimeUnit %>">
     <input type="submit" value="upload">
 </form>
+<div id="upload-overall" class="transfer-overall" hidden>
+    <div id="upload-overall-text" class="transfer-overall-text"></div>
+    <progress id="upload-overall-bar" class="transfer-overall-bar" max="100" value="0" aria-label="Overall upload progress"></progress>
+</div>
 <div id="upload-results-head" class="upload-results-head" hidden>
     <span id="upload-results-count"></span>
     <button id="copy-all-btn" type="button" class="upload-clipboard-btn" hidden>copy links</button>
+</div>
+<div id="download-overall" class="transfer-overall" hidden>
+    <div id="download-overall-text" class="transfer-overall-text"></div>
+    <progress id="download-overall-bar" class="transfer-overall-bar" max="100" value="0" aria-label="Overall download progress"></progress>
 </div>
 <ul id="upload-filelist" aria-live="polite"></ul>
 <div id="upload-toast" class="upload-toast" role="status" aria-live="polite" hidden></div>

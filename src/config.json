@@ -46,7 +46,7 @@
   "DB_PATH": "/var/www/db/uguu.sq3",
   "DB_USER": "NULL",
   "DB_PASS": "NULL",
-  "LOG_IP": true,
+  "LOG_IP": false,
   "ANTI_DUPE": false,
   "BLACKLIST_DB": false,
   "FILTER_MODE": true,
