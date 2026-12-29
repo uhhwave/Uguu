@@ -5,7 +5,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export PHP_INI_SCAN_DIR="$ROOT/tests/php-conf.d"
+if ! php -r 'exit(extension_loaded("pdo_sqlite") && extension_loaded("apcu") ? 0 : 1);'; then
+    export PHP_INI_SCAN_DIR="$ROOT/tests/php-conf.d"
+fi
 TMP="${UGUU_TMP:-/tmp/uguu-local-preview}"
 PORT="${UGUU_PORT:-8088}"
 FPM_PORT="$((PORT + 1000))"

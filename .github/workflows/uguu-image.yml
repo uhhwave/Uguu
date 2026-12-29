@@ -41,7 +41,7 @@ jobs:
         run: src/vendor/bin/php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php
 
       - name: PHPUnit
-        run: PHP_INI_SCAN_DIR=tests/php-conf.d php src/vendor/bin/phpunit -c phpunit.xml
+        run: php src/vendor/bin/phpunit -c phpunit.xml
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile

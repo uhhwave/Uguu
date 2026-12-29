@@ -6,7 +6,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export PHP_INI_SCAN_DIR="$ROOT/tests/php-conf.d"
+if ! php -r 'exit(extension_loaded("pdo_sqlite") && extension_loaded("apcu") ? 0 : 1);'; then
+    export PHP_INI_SCAN_DIR="$ROOT/tests/php-conf.d"
+fi
 TMP="$(mktemp -d)"
 RT="$TMP/uguu"
 NGINX_PORT="$(php -r 'echo 19000 + random_int(0, 20000);')"
