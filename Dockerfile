@@ -28,8 +28,6 @@ RUN ln -sf /usr/bin/php${PHP_V} /usr/bin/php \
  && chmod +x /usr/local/bin/composer.phar /usr/local/bin/composer \
  && /usr/local/bin/composer --version
 
-ENV COMPOSER=/usr/local/bin/composer
-
 WORKDIR ${APP_DIR}
 COPY . ${APP_DIR}
 
