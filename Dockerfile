@@ -22,7 +22,10 @@ RUN apk add --no-cache \
   && update-ca-certificates
 
 RUN ln -sf /usr/bin/php${PHP_V} /usr/bin/php \
- && ln -sf /usr/sbin/php-fpm${PHP_V} /usr/sbin/php-fpm
+ && ln -sf /usr/sbin/php-fpm${PHP_V} /usr/sbin/php-fpm \
+ && curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o /usr/local/bin/composer \
+ && sed -i '1c#!/usr/bin/php${PHP_V}' /usr/local/bin/composer \
+ && chmod +x /usr/local/bin/composer
 
 WORKDIR ${APP_DIR}
 COPY . ${APP_DIR}
