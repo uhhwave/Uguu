@@ -23,6 +23,9 @@ final class SecurityHeaders
         header('X-Content-Type-Options: nosniff');
         header('Referrer-Policy: strict-origin-when-cross-origin');
         header('Permissions-Policy: geolocation=(), microphone=(), camera=()');
+        header('Cross-Origin-Opener-Policy: same-origin');
+        header('Cross-Origin-Resource-Policy: same-origin');
+        header('X-Permitted-Cross-Domain-Policies: none');
 
         switch ($profile) {
             case 'app':
@@ -37,6 +40,7 @@ final class SecurityHeaders
             case 'api':
                 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
                 header('X-Frame-Options: DENY');
+                header('X-Robots-Tag: noindex, nofollow, noarchive');
                 header("Content-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
                 break;
 

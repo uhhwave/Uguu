@@ -93,8 +93,24 @@ final class ChunkUpload
         }
 
         $dir = $this->chunksRoot . '/' . $id;
-        if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
-            throw new HttpException(500, 'Cannot create chunk directory');
+        if (!is_dir($dir)) {
+            $ownerHash = hash_hmac('sha256', $this->clientIp, ClientIp::secret($this->CONFIG));
+            $activeSessions = 0;
+            foreach (is_dir($this->chunksRoot) ? scandir($this->chunksRoot) ?: [] : [] as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $ownerPath = $this->chunksRoot . '/' . $entry . '/.owner';
+                if (is_file($ownerPath) && trim((string) @file_get_contents($ownerPath)) === $ownerHash) {
+                    $activeSessions++;
+                }
+            }
+            if ($activeSessions >= 5) {
+                throw new HttpException(429, 'Too many unfinished uploads, please finish or wait.');
+            }
+            if (!mkdir($dir, 0750, true) && !is_dir($dir)) {
+                throw new HttpException(500, 'Cannot create chunk directory');
+            }
         }
 
         $lock = fopen($dir . '/.lock', 'c');

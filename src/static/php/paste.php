@@ -172,7 +172,7 @@ foreach ($catboys as $light) {
     $pairs[] = [$light, $hasDark ? (string) $dark : $light, !$hasDark];
 }
 if ($pairs !== []) {
-    $mascotList = array_map(static fn(array $pair): array => [
+    $mascotList = array_map(static fn (array $pair): array => [
         'light' => '/img/catboys/' . rawurlencode($pair[0]),
         'dark' => '/img/catboys/' . rawurlencode($pair[1]),
         'invertDark' => (bool) $pair[2],

@@ -89,6 +89,39 @@ final class ChunkUploadTest extends TestCase
         }
     }
 
+    public function testConcurrentChunkSessionsAreCappedPerClient(): void
+    {
+        $part = $this->tmpDir . '/tmp/part-cap';
+        file_put_contents($part, 'abc');
+        $mover = static fn (string $src, string $dst): bool => copy($src, $dst);
+        for ($i = 0; $i < 5; $i++) {
+            $id = str_repeat('a', 16) . str_pad((string) $i, 8, '0', STR_PAD_LEFT);
+            $result = (new ChunkUpload($this->config, '198.51.100.7'))->handle(
+                ['uguu_chunk' => json_encode([
+                    'id' => $id, 'index' => 0, 'total' => 2, 'name' => 'cap.bin',
+                    'type' => 'application/octet-stream', 'size' => 9,
+                ])],
+                ['error' => UPLOAD_ERR_OK, 'size' => 3, 'tmp_name' => $part],
+                $mover
+            );
+            self::assertSame(['received' => 1, 'total' => 2], $result['chunk']);
+        }
+        $this->expectException(HttpException::class);
+        try {
+            (new ChunkUpload($this->config, '198.51.100.7'))->handle(
+                ['uguu_chunk' => json_encode([
+                    'id' => str_repeat('a', 16) . '00000005', 'index' => 0, 'total' => 2,
+                    'name' => 'cap.bin', 'type' => 'application/octet-stream', 'size' => 9,
+                ])],
+                ['error' => UPLOAD_ERR_OK, 'size' => 3, 'tmp_name' => $part],
+                $mover
+            );
+        } catch (HttpException $e) {
+            self::assertSame(429, $e->status);
+            throw $e;
+        }
+    }
+
     public function testGcRemovesStaleDirectoriesOnly(): void
     {
         $root = $this->filesRoot . '.chunks';

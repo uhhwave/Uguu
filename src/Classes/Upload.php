@@ -154,9 +154,10 @@ class Upload
             return false;
         }
         $extension = explode('.', strtolower($filename));
-        return substr_count($filename, '.') === 2
+        $result = substr_count($filename, '.') === 2
             ? $this->doubleDotExtension($extension)
             : (string) end($extension);
+        return preg_match('/\A[a-z0-9]{1,16}\z/', $result) === 1 ? $result : false;
     }
 
     public function checkMimeBlacklist(): void
@@ -211,11 +212,34 @@ class Upload
         throw new HttpException(500, 'Gave up trying to find an unused name!');
     }
 
+    /**
+     * Active content types rejected regardless of extension or filter mode.
+     * Uploads are served as opaque downloads, but this blocks dangerous
+     * payloads before they ever reach storage.
+     */
+    private const DANGEROUS_MIMES = [
+        'application/x-httpd-php',
+        'application/x-php',
+        'text/x-php',
+        'application/x-sh',
+        'text/x-shellscript',
+        'application/x-perl',
+        'application/x-python-code',
+        'application/x-msdownload',
+        'application/x-dosexec',
+        'application/x-executable',
+        'application/x-mach-binary',
+        'application/x-msdos-program',
+    ];
+
     public function validate(): void
     {
         $config = $this->connector->CONFIG;
         if ($config['BLACKLIST_DB']) {
             $this->db->checkFileBlacklist($this->FILE_INFO['XXH']);
+        }
+        if (in_array($this->FILE_INFO['MIME'], self::DANGEROUS_MIMES, true)) {
+            throw new HttpException(415, 'Filetype not allowed');
         }
         $filter = $config['FILTER_MODE'];
         $hasExtension = !empty($this->FILE_INFO['EXTENSION']);

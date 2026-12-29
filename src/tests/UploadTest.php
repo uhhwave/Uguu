@@ -108,6 +108,34 @@ final class UploadTest extends TestCase
         self::assertSame(15, $connector->CONFIG['FILES_RETRIES']);
     }
 
+    public function testDangerousMimeIsRejectedEvenWithoutExtensionFilter(): void
+    {
+        $config = $this->config;
+        $config['FILTER_MODE'] = false;
+        $config['FILTER_EXTENSIONS'] = ['php'];
+        $connector = new Connector($config, new Response('json'), $this->db);
+        $upload = new Upload('json', $connector);
+        $info = $upload->reFiles($this->makeUpload('<?php echo 1;', 'harmless.txt'));
+        $upload->FILE_INFO = $info[0];
+        self::assertSame('text/x-php', $info[0]['MIME']);
+        $this->expectException(HttpException::class);
+        try {
+            $upload->validate();
+        } catch (HttpException $e) {
+            self::assertSame(415, $e->status);
+            throw $e;
+        }
+    }
+
+    public function testDottedExtensionIsRejected(): void
+    {
+        $connector = new Connector($this->config, new Response('json'), $this->db);
+        $upload = new Upload('json', $connector);
+        self::assertFalse($upload->fileExtension('foo..'));
+        self::assertFalse($upload->fileExtension('foo.'));
+        self::assertSame('txt', $upload->fileExtension('foo.txt'));
+    }
+
     public function testInvalidStoragePathThrows500(): void
     {
         $config = $this->config;
