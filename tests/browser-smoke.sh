@@ -80,6 +80,10 @@ for _ in $(seq 1 50); do
     curl -fsS "$BASE/index.html" >/dev/null 2>&1 && break
     sleep 0.1
 done
+for _ in $(seq 1 50); do
+    [ "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/healthz" 2>/dev/null || true)" = "200" ] && break
+    sleep 0.1
+done
 
 render() {
     chromium "${CHROME_FLAGS[@]}" --enable-logging=stderr --log-level=0 \
