@@ -99,7 +99,7 @@ grep -qi 'x-content-type-options: nosniff' <<<"$H" || fail "nosniff: $H"
 [ "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/admin")" = "404" ] || fail "/admin should 404"
 
 echo "== 2. upload through nginx + FPM and download hardening =="
-UP="$(curl -sS -w '\n%{http_code}' -X POST -F 'files[]=@src/Benchmarks/file.jpg;type=image/jpeg' "$BASE/upload.php")"
+UP="$(curl -sS -X POST -F 'files[]=@src/Benchmarks/file.jpg;type=image/jpeg' "$BASE/upload.php")"
 if ! FN="$(jq -r '.files[0].filename' <<<"$UP" 2>/dev/null)" || [ -z "$FN" ] || [ "$FN" = "null" ]; then
     echo "--- upload response ---" >&2
     echo "$UP" >&2
