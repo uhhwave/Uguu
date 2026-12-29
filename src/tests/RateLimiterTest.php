@@ -50,6 +50,9 @@ final class RateLimiterTest extends TestCase
 
     public function testApcuBucketEnforcesCap(): void
     {
+        if (!extension_loaded('apcu') || !apcu_enabled()) {
+            self::markTestSkipped('APCu CLI is not enabled in this PHP runtime.');
+        }
         $bucket = 'test-' . bin2hex(random_bytes(4));
         for ($i = 0; $i < 3; $i++) {
             self::assertTrue(RateLimiter::apcuAllow($bucket, 'ip', 3, 60));
