@@ -5,15 +5,14 @@
     const validMascots = mascotNames.filter(
         (name) => typeof name === 'string' && /^[a-zA-Z0-9_-]+\.png$/.test(name)
     );
-    const picked = validMascots.length
-        ? validMascots[Math.floor(Math.random() * validMascots.length)]
-        : '';
-    const lightMascot = picked ? '/img/catboys/' + encodeURIComponent(picked) : '';
-    const darkName = picked ? darkMap[picked] : '';
-    const darkMascot = typeof darkName === 'string' && /^[a-zA-Z0-9_-]+\.png$/.test(darkName)
-        ? '/img/catboys/' + encodeURIComponent(darkName)
-        : lightMascot;
-    const invertDark = darkMascot === lightMascot ? 'true' : 'false';
+    const mascots = validMascots.map((name) => {
+        const light = '/img/catboys/' + encodeURIComponent(name);
+        const darkName = darkMap[name];
+        const dark = typeof darkName === 'string' && /^[a-zA-Z0-9_-]+\.png$/.test(darkName)
+            ? '/img/catboys/' + encodeURIComponent(darkName)
+            : light;
+        return { light, dark, invertDark: dark === light };
+    });
 %>
 <!DOCTYPE html>
 <html lang="en">
@@ -25,10 +24,10 @@
     <meta name="generator" content="uguu <%= pkgVersion %>">
     <meta name="description" content="<%= SiteMetaInfo %>">
     <title><%= siteName %> &middot; <%= subTitle %></title>
-    <% if (lightMascot) { %>
-    <link rel="preload" href="<%= lightMascot %>" as="image" fetchpriority="low" media="(prefers-color-scheme: light)">
-    <% if (darkMascot !== lightMascot) { %>
-    <link rel="preload" href="<%= darkMascot %>" as="image" fetchpriority="low" media="(prefers-color-scheme: dark)">
+    <% for (const m of mascots) { %>
+    <link rel="preload" href="<%= m.light %>" as="image" fetchpriority="low" media="(prefers-color-scheme: light)">
+    <% if (m.dark !== m.light) { %>
+    <link rel="preload" href="<%= m.dark %>" as="image" fetchpriority="low" media="(prefers-color-scheme: dark)">
     <% } %>
     <% } %>
     <link rel="preload" href="/fonts/NeueHaasDisplayRoman.woff2" as="font" type="font/woff2" crossorigin>
@@ -39,11 +38,12 @@
     <script src="/theme.min.js" defer></script>
 </head>
 <body>
-<button id="mascot-button" class="mascot-button" type="button" aria-label="<%= siteName %> mascot">
-<% if (lightMascot) { %>
+<button id="mascot-button" class="mascot-button" type="button" aria-label="<%= siteName %> mascot"
+        data-mascots="<%= JSON.stringify(mascots) %>">
+<% if (mascots.length) { %>
     <img class="mascot" alt="" aria-hidden="true" decoding="async"
-         src="<%= lightMascot %>" data-light-src="<%= lightMascot %>"
-         data-dark-src="<%= darkMascot %>" data-invert-dark="<%= invertDark %>">
+         src="<%= mascots[0].light %>" data-light-src="<%= mascots[0].light %>"
+         data-dark-src="<%= mascots[0].dark %>" data-invert-dark="<%= mascots[0].invertDark %>">
 <% } else { %>
     <img class="mascot" alt="" aria-hidden="true" decoding="async">
 <% } %>

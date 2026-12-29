@@ -352,6 +352,7 @@ a:active {
 }
 
 .container {
+    margin: 0 auto;
     max-width: 760px;
     padding: 0 20px;
 }

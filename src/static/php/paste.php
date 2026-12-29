@@ -168,15 +168,19 @@ foreach ($catboys as $light) {
         continue;
     }
     $dark = is_array($darkCatboys) ? ($darkCatboys[$light] ?? null) : null;
-    if (is_string($dark) && preg_match('/\A[a-zA-Z0-9_-]+\.png\z/', $dark) === 1) {
-        $pairs[] = [$light, $dark];
-    }
+    $hasDark = is_string($dark) && preg_match('/\A[a-zA-Z0-9_-]+\.png\z/', $dark) === 1;
+    $pairs[] = [$light, $hasDark ? (string) $dark : $light, !$hasDark];
 }
 if ($pairs !== []) {
-    [$light, $dark] = $pairs[random_int(0, count($pairs) - 1)];
-    $lightUrl = '/img/catboys/' . rawurlencode($light);
-    $mascotMarkup = '<img id="paste-mascot" class="mascot" src="' . $lightUrl .
-        '" data-light-src="' . $lightUrl . '" data-dark-src="/img/catboys/' . rawurlencode($dark) . '"' .
+    $mascotList = array_map(static fn(array $pair): array => [
+        'light' => '/img/catboys/' . rawurlencode($pair[0]),
+        'dark' => '/img/catboys/' . rawurlencode($pair[1]),
+        'invertDark' => (bool) $pair[2],
+    ], $pairs);
+    $first = $mascotList[0];
+    $mascotMarkup = '<img id="paste-mascot" class="mascot" src="' . $first['light'] .
+        '" data-mascots="' . pasteEscape(json_encode($mascotList, JSON_UNESCAPED_SLASHES) ?: '[]') . '"' .
+        ' data-light-src="' . $first['light'] . '" data-dark-src="' . $first['dark'] . '"' .
         ' data-invert-dark="false" alt="" aria-hidden="true" decoding="async">';
 }
 

@@ -82,6 +82,68 @@
         }
     }
 
+    const MASCOT_KEY = 'uguu-mascot-index';
+
+    const readMascotList = () => {
+        const host = document.getElementById('mascot-button') || document.getElementById('paste-mascot');
+        if (!host) {
+            return null;
+        }
+        try {
+            const list = JSON.parse(host.dataset.mascots || '[]');
+            return Array.isArray(list) && list.length
+                ? { host, mascot: host.classList.contains('mascot') ? host : host.querySelector('.mascot'), list }
+                : null;
+        } catch (error) {
+            return null;
+        }
+    };
+
+    const setupMascotRotation = () => {
+        const found = readMascotList();
+        if (!found || !found.mascot) {
+            return;
+        }
+        const { host, mascot, list } = found;
+        let last = null;
+        try {
+            last = window.localStorage.getItem(MASCOT_KEY);
+        } catch (error) {
+            // Rotation still works within this page if storage is unavailable.
+        }
+        let index = last === null
+            ? Math.floor(Math.random() * list.length)
+            : ((Number.parseInt(last, 10) || 0) + 1) % list.length;
+
+        const paint = (i) => {
+            const next = list[i];
+            mascot.dataset.lightSrc = next.light;
+            mascot.dataset.darkSrc = next.dark;
+            mascot.dataset.invertDark = String(next.invertDark === true);
+            applyTheme(root.dataset.theme || systemTheme());
+        };
+
+        paint(index);
+        try {
+            window.localStorage.setItem(MASCOT_KEY, String(index));
+        } catch (error) {
+            // Ignore storage failures.
+        }
+
+        if (host.id === 'mascot-button' && host.dataset.uguuMascotBound !== 'true') {
+            host.dataset.uguuMascotBound = 'true';
+            host.addEventListener('click', () => {
+                index = (index + 1) % list.length;
+                paint(index);
+                try {
+                    window.localStorage.setItem(MASCOT_KEY, String(index));
+                } catch (error) {
+                    // Ignore storage failures.
+                }
+            });
+        }
+    };
+
     const setupThemeToggle = () => {
         for (const id of ['theme-toggle', 'paste-theme-toggle']) {
             const toggle = document.getElementById(id);
@@ -102,7 +164,7 @@
     };
 
     const init = () => {
-        applyTheme(selectedTheme || systemTheme());
+        setupMascotRotation();
         setupThemeToggle();
     };
 
