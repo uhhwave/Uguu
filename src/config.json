@@ -1,6 +1,6 @@
 {
   "dest": "dist",
-  "pkgVersion": "2.1.0",
+  "pkgVersion": "2.2.0",
   "pages": [
     "index.ejs",
     "faq.ejs",

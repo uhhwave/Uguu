@@ -1,4 +1,7 @@
 <?php
+
+declare(strict_types=1);
+
 /*
  * Uguu
  *
@@ -31,73 +34,77 @@
 namespace Pomf\Uguu\Benchmarks;
 
 use Pomf\Uguu\Classes\Upload;
-use Pomf\Uguu\Classes\Response;
 
 class UguuBench
 {
     public function handleFiles(string $outputFormat, array $files): void
     {
         $upload = new Upload($outputFormat);
-        $files = $upload->reFiles($files);
-        $fCount = count($files);
-        $upload->fingerPrint($fCount);
+        $filesInfo = $upload->reFiles($files);
+        $fCount = count($filesInfo);
+        $upload->fingerPrint($fCount, (int) array_sum(array_column($filesInfo, 'SIZE')));
+        // In benchmark mode the rate limiter would reject repeated runs.
+        if (empty($upload->connector()->CONFIG['BENCHMARK_MODE'])) {
+            $upload->checkRateLimit();
+        }
         $res = [];
-        $i = 0;
-        while ($i < $fCount) {
+        for ($i = 0; $i < $fCount; $i++) {
+            // uploadFile() reads $upload->FILE_INFO; reFiles() leaves only the
+            // last entry there, so reset it for each file.
+            $upload->FILE_INFO = $filesInfo[$i];
             $res[] = $upload->uploadFile();
-            $i++;
         }
         if (!empty($res)) {
             $upload->send($res);
         }
     }
 
-    public function handleUp()
+    public function handleUp(): void
     {
-        //$tmp = tempnam(__DIR__ . '/tmp/', 'benchmarkUguu');
-        //file_put_contents($tmp, file_get_contents(__DIR__ . '/file.jpg'));
-        // Mock the $_SERVER array
-        $_SERVER = [
-           'HTTP_USER_AGENT' => 'curl/8.4.0',
-           'REMOTE_ADDR'     => '1.2.3.4'
-        ];
-        // Mock the $_FILES array
-        $_FILES = [
-           'files' => [
-              'name'      => [
-                 0 => 'file.jpg',
-              ],
-              'full_path' => [
-                 0 => 'file.jpg',
-              ],
-              'type'      => [
-                 0 => 'image/jpeg',
-              ],
-              'tmp_name'  => [
-                 0 => __DIR__ . '/file.jpg',
-              ],
-              'error'     => [
-                 0 => 0,
-              ],
-              'size'      => [
-                 0 => 12345,
-              ],
-           ],
-        ];
-        $_GET['output'] = 'benchmark';
-        $resType = (isset($_GET['output']) and !empty($_GET['output'])) ? strtolower(preg_replace('/[^a-zA-Z]/', '', $_GET['output'])) : 'json';
-        $response = new Response($resType);
-        if (!isset($_FILES['files']) or empty($_FILES['files'])) {
-            $response->error(400, 'No input file(s)');
+        $origServer = $_SERVER;
+        $origFiles = $_FILES;
+        $origGet = $_GET;
+        $fixture = __DIR__ . '/file.jpg';
+        $tmp = tempnam(sys_get_temp_dir(), 'uguu-bench-');
+        if ($tmp === false || !copy($fixture, $tmp)) {
+            if ($tmp !== false && is_file($tmp)) {
+                unlink($tmp);
+            }
+            throw new \RuntimeException('Could not copy benchmark fixture to a temporary file.');
         }
-        $this->handleFiles($resType, $_FILES['files']);
+
+        try {
+            $_SERVER = [
+                'HTTP_USER_AGENT' => 'curl/8.4.0',
+                'REMOTE_ADDR' => '1.2.3.4',
+            ];
+            $_FILES = [
+                'files' => [
+                    'name' => [0 => 'file.jpg'],
+                    'full_path' => [0 => 'file.jpg'],
+                    'type' => [0 => 'image/jpeg'],
+                    'tmp_name' => [0 => $tmp],
+                    'error' => [0 => 0],
+                    'size' => [0 => (int) filesize($tmp)],
+                ],
+            ];
+            $_GET['output'] = 'benchmark';
+            $this->handleFiles('benchmark', $_FILES['files']);
+        } finally {
+            $_SERVER = $origServer;
+            $_FILES = $origFiles;
+            $_GET = $origGet;
+            if (is_file($tmp)) {
+                unlink($tmp);
+            }
+        }
     }
 
     /**
      * @Revs(500)
      * @Iterations(15)
      */
-    public function benchTest()
+    public function benchTest(): void
     {
         $this->handleUp();
     }

@@ -5,7 +5,8 @@ ENV PHP_V=83 \
     DIST_DIR=/app/dist \
     FILES_DIR=/var/www/files \
     DB_DIR=/var/www/db \
-    NGINX_USER=nginx
+    NGINX_USER=nginx \
+    UGUU_EXPIRE_INTERVAL=300
 
 RUN apk add --no-cache \
     bash curl git ca-certificates unzip tar make findutils coreutils \
@@ -25,35 +26,29 @@ RUN ln -sf /usr/bin/php${PHP_V} /usr/bin/php \
 
 WORKDIR ${APP_DIR}
 COPY . ${APP_DIR}
-COPY uguu-font-assets/ /tmp/uguu-font-assets/
 
 # Bun compiles the frontend assets (Linux/musl build).
 RUN curl -fsSL https://bun.sh/install | bash \
  && ln -sf /root/.bun/bin/bun /usr/local/bin/bun
 
-# Production build: compile templates/assets, then install without dev tooling.
+# Single canonical production build: Bun compiles templates and assets,
+# Makefile assembles the deployment tree and installs PHP deps via composer.
 # --ignore-scripts avoids native postinstall scripts that do not build on musl.
 #
-# BUILD_ID is stamped into the asset URLs so that browsers and Cloudflare
-# may not keep serving JS/CSS/font stylesheets from an older build.
+# BUILD_ID is stamped into the asset URLs on built HTML and PHP outputs so
+# browsers and Cloudflare do not keep serving JS/CSS from an older build.
 ARG BUILD_ID=dev
-RUN bun install --ignore-scripts \
+RUN bun install --frozen-lockfile --ignore-scripts \
  && make build-prod \
- && sed -i "s|uguu\.min\.js|uguu.min.js?v=${BUILD_ID}|g; s|uguu\.min\.css|uguu.min.css?v=${BUILD_ID}|g; s|fonts\.css|fonts.css?v=${BUILD_ID}|g" build/html/min/*.html \
  && make install \
- && cp ${DIST_DIR}/delete.php ${DIST_DIR}/public/delete.php \
- && cp ${DIST_DIR}/admin.php ${DIST_DIR}/public/admin.php \
- && cp ${DIST_DIR}/missing.php ${DIST_DIR}/public/missing.php \
- && cp ${DIST_DIR}/paste.php ${DIST_DIR}/public/paste.php \
- && cp /tmp/uguu-font-assets/fonts.css ${DIST_DIR}/public/fonts.css \
- && mkdir -p ${DIST_DIR}/public/fonts \
- && cp /tmp/uguu-font-assets/fonts/* ${DIST_DIR}/public/fonts/ \
- && sed -i "s|/fonts\\.css|/fonts.css?v=${BUILD_ID}|g" ${DIST_DIR}/public/admin.php ${DIST_DIR}/public/delete.php \
- && sed -i "s|__BUILD_ID__|${BUILD_ID}|g" ${DIST_DIR}/public/paste.php \
- && rm -rf /tmp/uguu-font-assets ${APP_DIR}/uguu-font-assets ${APP_DIR}/build ${APP_DIR}/node_modules
-
-# Random catboy mascot art, served from img/catboys (see CATBOYS in config).
-COPY catboys/*.png /app/dist/public/img/catboys/
+ && sed -i -E \
+      "s#/?(theme|upload|paste-viewer|uguu)\.min\.js#/\1.min.js?v=${BUILD_ID}#g; \
+       s#/?(uguu)\.min\.css#/\1.min.css?v=${BUILD_ID}#g; \
+       s#/?fonts\.css#/fonts.css?v=${BUILD_ID}#g; \
+       s#__BUILD_ID__#${BUILD_ID}#g" \
+      ${DIST_DIR}/public/*.html ${DIST_DIR}/public/*.php \
+ && bash ./compress.sh "${DIST_DIR}/public/" \
+ && rm -rf /tmp/uguu-font-assets ${APP_DIR}/build ${APP_DIR}/node_modules
 
 RUN mkdir -p ${FILES_DIR} ${DB_DIR} \
  && chown -R ${NGINX_USER}:${NGINX_USER} ${FILES_DIR} ${DB_DIR} ${DIST_DIR}
@@ -76,6 +71,6 @@ RUN chmod +x /entrypoint.sh
 
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=5 CMD curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --retries=5 CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

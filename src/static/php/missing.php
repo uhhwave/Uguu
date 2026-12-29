@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../vendor/autoload.php';
+
 function missingFileName(): ?string
 {
     $requestUri = (string) ($_SERVER['UGUU_FILE_REQUEST_URI'] ?? $_SERVER['REQUEST_URI'] ?? '');
@@ -74,16 +76,12 @@ function missingAdminRemovalReason(?string $filename): ?string
 
 $filename = missingFileName();
 $adminReason = missingAdminRemovalReason($filename);
-$escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
 http_response_code(404);
 header('Content-Type: text/html; charset=utf-8');
-header('Cache-Control: no-store');
-header('X-Robots-Tag: noindex, nofollow');
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: DENY');
-header('Referrer-Policy: no-referrer');
-header("Content-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+$nonce = \Pomf\Uguu\Classes\SecurityHeaders::nonce();
+\Pomf\Uguu\Classes\SecurityHeaders::apply('nonce', $nonce);
 ?>
 <!doctype html>
 <html lang="en">
@@ -92,7 +90,7 @@ header("Content-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-in
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>this file is no longer available ~ uguu</title>
     <link rel="stylesheet" href="/fonts.css">
-    <style>
+    <style nonce="<?= $escape($nonce) ?>">
         :root{color-scheme:light;--bg:#f7f5ef;--surface:#fffdf8;--text:#22261f;--muted:#68685f;--border:rgba(34,38,31,.14);--pink:#c2557f}
         *{box-sizing:border-box}
         body{min-height:100vh;margin:0;padding:24px;display:grid;place-items:center;background:var(--bg);color:var(--text);font:16px/1.55 "Neue Haas Display","Helvetica Neue",Helvetica,Arial,sans-serif}

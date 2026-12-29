@@ -1,4 +1,19 @@
-<form id="upload-form" enctype="multipart/form-data" method="post" action="upload.php?output=html">
+<%
+    // Single source of truth for the paste size limit (shared by text and data attribute).
+    const pasteMaxBytes = 1048576;
+    const pasteMaxMiB = pasteMaxBytes / (1024 * 1024);
+    // Single source of truth for the default/cap lifetime shown to the browser.
+    const expiryUnitFactors = {
+        SECONDS: 1, MINUTES: 60, HOURS: 3600, DAYS: 86400,
+        WEEKS: 604800, MONTHS: 2592000, YEARS: 31536000
+    };
+    const expiryAmount = Number(expireTime) > 0 ? Number(expireTime) : 14;
+    const expiryFactor = expiryUnitFactors[String(expireTimeUnit || 'DAYS').toUpperCase()] || 86400;
+    const defaultExpirySeconds = Math.round(expiryAmount * expiryFactor);
+    const maxExpirySeconds = Math.min(defaultExpirySeconds, 14 * 86400);
+%>
+<form id="upload-form" enctype="multipart/form-data" method="post" action="/upload.php?output=html"
+      data-default-expiry-seconds="<%= defaultExpirySeconds %>" data-max-expiry-seconds="<%= maxExpirySeconds %>">
     <button id="upload-btn" class="btn dropzone" type="button">
         <span class="dropzone-title">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -10,16 +25,25 @@
         </span>
         <span class="dropzone-hint">or click to browse</span>
     </button>
-    <div class="paste-mode-control">
-        <button id="paste-mode-toggle" class="paste-mode-toggle" type="button" aria-expanded="false" aria-controls="paste-editor">
-            paste text or code
-        </button>
+    <div class="upload-expiry-row">
+        <label class="upload-expiry-label" for="upload-expiry">expire after</label>
+        <select id="upload-expiry" class="upload-expiry" name="expire"
+                data-default-expiry-seconds="<%= defaultExpirySeconds %>" data-max-expiry-seconds="<%= maxExpirySeconds %>">
+            <option value="" selected>default</option>
+            <option value="30m" data-seconds="1800">30 minutes</option>
+            <option value="1h" data-seconds="3600">1 hour</option>
+            <option value="6h" data-seconds="21600">6 hours</option>
+            <option value="12h" data-seconds="43200">12 hours</option>
+            <option value="1d" data-seconds="86400">1 day</option>
+            <option value="3d" data-seconds="259200">3 days</option>
+            <option value="7d" data-seconds="604800">7 days</option>
+        </select>
     </div>
-    <section id="paste-editor" class="paste-editor" aria-labelledby="paste-editor-title" hidden>
+    <section id="paste-editor" class="paste-editor" aria-labelledby="paste-editor-title" data-paste-max-bytes="<%= pasteMaxBytes %>" hidden>
         <div class="paste-editor-heading">
             <div>
                 <h2 id="paste-editor-title">new paste</h2>
-                <p>1 MiB max ~ expires with the upload ~ anyone with the link can read it</p>
+                <p><%= pasteMaxMiB %> MiB max ~ expires with the upload ~ anyone with the link can read it</p>
             </div>
         </div>
         <label class="paste-field-label" for="paste-title" autocapitalize="off">title <span>(optional)</span></label>
@@ -59,3 +83,4 @@
     <p class="recent-note">kept only in this browser ～ deleted or expired files are removed when checked</p>
     <ul id="recent-list" hidden></ul>
 </section>
+<script src="/upload.min.js" defer></script>

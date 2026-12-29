@@ -21,17 +21,21 @@
                     right to publish the file on our service.</p>
                 <p>As an exception to this policy to prevent abuse, we do not allow malware on our service. Any malware that
                     could be used to infect other computers may be removed from our service at our discretion.</p>
+                <h2>Can I choose how long my file is kept?</h2>
+                <p>Yes. By default files expire after <%= expireTime %> <%= expireTimeUnit %>, but you can pick a shorter lifetime before uploading: 30 minutes, 1, 6 or 12 hours, or 1, 3 or 7 days (never longer than the server default). The upload result shows the exact expiry time returned by the server; expired files are deleted automatically and their lifetime cannot be extended afterwards.</p>
                 <h2>How do I delete a file?</h2>
-                <p>You don't have to. Every file is removed automatically after
-                    <%= expireTime %> <%= expireTimeUnit %>. There is no account and no delete button.</p>
+                <p>Every upload is removed automatically after
+                    <%= expireTime %> <%= expireTimeUnit %>. No account is needed: the upload response includes a secret delete token, so you can also delete a file immediately using the delete button shown for that upload or the matching delete endpoint.</p>
                 <h2>Do you keep logs of uploaded files?</h2>
                 <% if (LOG_IP) { %>
                     <p>A database of the current active files is kept which includes the name, hash and IP of the file and time of upload,
                         this data is deleted when the file expires.</p>
                 <% } else { %>
-                    <p>A database of the current active files is kept which includes the name and hash of the file and time of upload,
+                    <p>A database of the current active files is kept which includes the name, hash of the file and time of upload,
                         this data is deleted when the file expires.</p>
                 <% } %>
+                <p>Uploads can also leave short-lived admin metadata (stored filename, size, original filename and client MIME type, without uploader IP addresses) for abuse handling, and a delete-token table that stores only a one-way SHA-256 hash of each secret token, never the token itself.</p>
+                <p>While a chunked upload is in progress, its staging directory holds a SHA-256 hash of the uploader's IP address in an <code>.owner</code> file (never the raw IP) to keep all chunks of one upload from the same visitor. The staging directory and that hash are removed as soon as the file is assembled, or when the staging area expires after 24 hours.</p>
                 <p>Downloads and visits are not tracked or logged in respect for your privacy.</p>
                 <h2>Can you remove my copyrighted file?</h2>
                 <p>

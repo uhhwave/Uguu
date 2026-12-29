@@ -1,32 +1,6 @@
 <?php
-/*
- * Uguu
- *
- * @copyright Copyright (c) 2022-2024 Go Johansson (nokonoko) <neku@pomf.se>
- *
- * Note that this was previously distributed under the MIT license 2015-2022.
- *
- * If you are a company that wants to use Uguu I urge you to contact me to
- * solve any potential license issues rather then using pre-2022 code.
- *
- * A special thanks goes out to the open source community around the world
- * for supporting and being the backbone of projects like Uguu.
- *
- * This project can be found at <https://github.com/nokonoko/Uguu>.
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+
+declare(strict_types=1);
 
 namespace Pomf\Uguu\Classes;
 
@@ -34,199 +8,127 @@ class Response
 {
     public string $type;
 
-    /**
-     * Takes a string as an argument and sets the header to the appropriate content type
-     *
-     * @param $response_type string The type of response you want to return.
-     *                       Valid options are: csv, html, json, text.
-     */
-    public function __construct(string $response_type)
+    public function __construct(string $responseType)
     {
-        switch ($response_type) {
+        SecurityHeaders::apply('api');
+        switch ($responseType) {
             case 'csv':
                 header('Content-Type: text/csv; charset=UTF-8');
-                $this->type = $response_type;
+                $this->type = 'csv';
                 break;
             case 'html':
                 header('Content-Type: text/html; charset=UTF-8');
-                $this->type = $response_type;
-                break;
-            case 'json':
-                header('Content-Type: application/json; charset=UTF-8');
-                $this->type = $response_type;
-                break;
-            case 'benchmark':
-                $this->type = $response_type;
+                $this->type = 'html';
                 break;
             case 'gyazo':
                 header('Content-Type: text/plain; charset=UTF-8');
                 $this->type = 'text';
                 break;
-            case 'text':
-                header('Content-Type: text/plain; charset=UTF-8');
-                $this->type = $response_type;
+            case 'benchmark':
+                $this->type = 'benchmark';
                 break;
+            case 'text':
+            case 'json':
             default:
-                header('Content-Type: application/json; charset=UTF-8');
-                $this->type = 'json';
+                header('Content-Type: ' . ($responseType === 'text' ? 'text/plain' : 'application/json') . '; charset=UTF-8');
+                $this->type = $responseType === 'text' ? 'text' : 'json';
                 break;
         }
     }
 
-    /**
-     * Returns a string based on the type of response requested
-     *
-     * @param $code mixed The HTTP status code to return.
-     * @param $desc string The description of the error.
-     */
-    public function error(int $code, string $desc): string
+    public function error(int $code, string $desc): never
     {
-        $response = match ($this->type) {
-            'csv' => $this->csvError($desc),
-            'html' => $this->htmlError($code, $desc),
-            'json' => $this->jsonError($code, $desc),
-            'benchmark' => $this->jsonError($code, $desc),
-            'text' => $this->textError($code, $desc),
-        };
         http_response_code($code);
-        echo $response;
+        echo match ($this->type) {
+            'csv' => self::csvError($desc),
+            'html' => self::htmlError($code, $desc),
+            'text' => self::textError($code, $desc),
+            default => self::jsonError($code, $desc),
+        };
         exit(1);
     }
 
-    /* Returning a string that contains the error message. */
+    private static function csvValue(string $value): string
+    {
+        return '"' . str_replace('"', '""', $value) . '"';
+    }
+
     private static function csvError(string $description): string
     {
-        return '"error"' . "\r\n" . "\"$description\"" . "\r\n";
+        return '"error"' . "\r\n" . self::csvValue($description) . "\r\n";
     }
 
-    /**
-     * Returns a string containing an HTML paragraph element with the error code and description
-     *
-     * @param $code        int|string The error code.
-     * @param $description string The description of the error.
-     *
-     * @return string A string.
-     */
-    private static function htmlError(int|string $code, string $description): string
+    private static function htmlError(int $code, string $description): string
     {
-        return '<p>ERROR: (' . $code . ') ' . $description . '</p>';
+        return '<p>ERROR: (' . $code . ') ' . htmlspecialchars($description, ENT_QUOTES, 'UTF-8') . '</p>';
     }
 
-    /**
-     * Returns a JSON string with the error code and description
-     *
-     * @param $code        int|string The error code.
-     * @param $description string The description of the error.
-     *
-     * @return bool|string A JSON string
-     */
-    private static function jsonError(int|string $code, string $description): bool|string
+    private static function jsonError(int $code, string $description): string
     {
-        return json_encode([
-           'success'     => false,
-           'errorcode'   => $code,
-           'description' => $description,
-        ], JSON_PRETTY_PRINT);
+        return (string) json_encode([
+            'success' => false,
+            'errorcode' => $code,
+            'description' => $description,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 
-    /**
-     * Returns a string that contains the error code and description
-     *
-     * @param $code        int|string The error code.
-     * @param $description string The description of the error.
-     *
-     * @return string A string with the error code and description.
-     */
-    private static function textError(int|string $code, string $description): string
+    private static function textError(int $code, string $description): string
     {
         return 'ERROR: (' . $code . ') ' . $description;
     }
 
-    /**
-     * "If the type is csv, then call the csvSuccess function,
-     * if the type is html, then call the htmlSuccess function, etc."
-     *
-     * The `match` keyword is a new feature in PHP 8. It's a lot like a switch statement, but it's more powerful
-     *
-     * @param $files array An array of file objects.
-     */
     public function send(array $files): void
     {
-        $response = match ($this->type) {
-            'csv' => $this->csvSuccess($files),
-            'html' => $this->htmlSuccess($files),
-            'json' => $this->jsonSuccess($files),
-            'benchmark' => true,
-            'text' => $this->textSuccess($files),
-        };
-        http_response_code(200); // "200 OK". Success.
-        if($this->type != 'benchmark') {
-            echo $response;
+        http_response_code(200);
+        if ($this->type === 'benchmark') {
+            return;
         }
+        echo match ($this->type) {
+            'csv' => self::csvSuccess($files),
+            'html' => self::htmlSuccess($files),
+            'text' => self::textSuccess($files),
+            default => self::jsonSuccess($files),
+        };
     }
 
-    /**
-     * Takes an array of files and returns a CSV string
-     *
-     * @param $files array An array of files that have been uploaded.
-     *
-     * @return string A string of the files in the array.
-     */
     private static function csvSuccess(array $files): string
     {
-        $result = '"name","url","hash","size"' . "\r\n";
+        $result = '"name","url","hash","size","expires_at"' . "\r\n";
         foreach ($files as $file) {
-            $result .= '"' . $file['name'] . '"' . ',' .
-               '"' . $file['url'] . '"' . ',' .
-               '"' . $file['hash'] . '"' . ',' .
-               '"' . $file['size'] . '"' . "\r\n";
+            $result .= implode(',', [
+                self::csvValue((string) ($file['name'] ?? '')),
+                self::csvValue((string) ($file['url'] ?? '')),
+                self::csvValue((string) ($file['hash'] ?? '')),
+                self::csvValue((string) ($file['size'] ?? '')),
+                self::csvValue((string) ($file['expires_at'] ?? '')),
+            ]) . "\r\n";
         }
         return $result;
     }
 
-    /**
-     * Takes an array of files and returns a string of HTML links
-     *
-     * @param $files array An array of files to be uploaded.
-     *
-     * @return string the result of the foreach loop.
-     */
     private static function htmlSuccess(array $files): string
     {
         $result = '';
         foreach ($files as $file) {
-            $result .= '<a href="' . $file['url'] . '">' . $file['url'] . '</a><br>';
+            $url = htmlspecialchars((string) ($file['url'] ?? ''), ENT_QUOTES, 'UTF-8');
+            $result .= '<a href="' . $url . '">' . $url . '</a><br>';
         }
         return $result;
     }
 
-    /**
-     * Returns a JSON string that contains a success message and the files that were uploaded
-     *
-     * @param $files array The files to be uploaded.
-     *
-     * @return bool|string A JSON string
-     */
-    private static function jsonSuccess(array $files): bool|string
+    private static function jsonSuccess(array $files): string
     {
-        return json_encode([
-           'success' => true,
-           'files'   => $files,
-        ], JSON_PRETTY_PRINT);
+        return (string) json_encode([
+            'success' => true,
+            'files' => $files,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 
-    /**
-     * Takes an array of files and returns a string of URLs
-     *
-     * @param $files array The files to be uploaded.
-     *
-     * @return string the url of the file.
-     */
     private static function textSuccess(array $files): string
     {
         $result = '';
         foreach ($files as $file) {
-            $result .= $file['url'] . "\n";
+            $result .= (string) ($file['url'] ?? '') . "\n";
         }
         return $result;
     }

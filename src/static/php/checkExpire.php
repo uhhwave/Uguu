@@ -1,43 +1,25 @@
 <?php
-/*
- * Uguu
- *
- * @copyright Copyright (c) 2022-2024 Go Johansson (nokonoko) <neku@pomf.se>
- *
- * Note that this was previously distributed under the MIT license 2015-2022.
- *
- * If you are a company that wants to use Uguu I urge you to contact me to
- * solve any potential license issues rather then using pre-2022 code.
- *
- * A special thanks goes out to the open source community around the world
- * for supporting and being the backbone of projects like Uguu.
- *
- * This project can be found at <https://github.com/nokonoko/Uguu>.
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
 
-require_once __DIR__ . '/vendor/autoload.php';
+declare(strict_types=1);
 
-use Pomf\Uguu\Classes\expireChecker;
+require_once __DIR__ . '/../vendor/autoload.php';
 
-$check = new expireChecker();
-$dbResult = $check->checkDB();
-$check->cleanRateLimitDB();
-if (empty($dbResult['ids'])) {
-    echo "No file(s) expired, nothing to do.";
-} else {
-    $check->deleteFromDB($dbResult['ids']);
-    $check->deleteFiles($dbResult['filenames']);
+use Pomf\Uguu\Classes\Config;
+use Pomf\Uguu\Classes\Database;
+use Pomf\Uguu\Classes\ExpiryService;
+
+$config = Config::load();
+$service = new ExpiryService(new Database($config), $config);
+$result = $service->run();
+
+echo sprintf(
+    "Expired: %d, deleted: %d, chunk dirs removed: %d, failed: %d\n",
+    $result['expired'],
+    $result['deleted'],
+    $result['chunks'],
+    count($result['failed'])
+);
+if ($result['failed'] !== []) {
+    echo 'Failed to remove: ' . implode(', ', $result['failed']) . "\n";
+    exit(1);
 }

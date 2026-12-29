@@ -11,24 +11,27 @@
                 <p>Add an&#32;<b>output</b>&#32;query parameter for another format, for example&#32;<b>https://<%= DOMAIN %>/upload.php?output=csv</b>&#32;and valid types are json, csv, text, html and gyazo</p>
 
                 <h3>～expiry～</h3>
-                <p>Every file is deleted automatically after&#32;<b><%= expireTime %>&#32;<%= expireTimeUnit %></b>&#32;and there is no account and no delete endpoint</p>
+                <p>By default every file is deleted automatically after&#32;<b><%= expireTime %>&#32;<%= expireTimeUnit %></b>, there is no account, and every upload receives a secret delete token (see below)</p>
+                <p>Pass an&#32;<b>expire</b>&#32;field (as a POST field, a&#32;<b>?expire=</b>&#32;query parameter, or inside&#32;<b>uguu_chunk</b>&#32;for chunked uploads) to give an upload a shorter lifetime. Supported durations are&#32;<b>30m</b>,&#32;<b>1h</b>,&#32;<b>6h</b>,&#32;<b>12h</b>,&#32;<b>1d</b>,&#32;<b>3d</b>&#32;and&#32;<b>7d</b>&#32;(integer plus unit, lowercase), capped at the server default of&#32;<b><%= expireTime %>&#32;<%= expireTimeUnit %></b>&#32;(at most 14 days); anything else is rejected with HTTP 400. The response includes&#32;<b>expires_at</b>&#32;as an absolute Unix timestamp in seconds, which is the authoritative expiry time for that file.</p>
 
                 <h3>～curl example～</h3>
                 <p><kbd>curl -i -F "files[]=@myfile" https://<%= DOMAIN %>/upload.php</kbd></p>
+                <p>Shorter lifetime, for example one hour:</p>
+                <p><kbd>curl -i -F "files[]=@myfile" -F "expire=1h" https://<%= DOMAIN %>/upload.php</kbd></p>
 
                 <h3>～large files～</h3>
                 <p>Cloudflare rejects request bodies larger than&#32;<b>100 MB</b>, so files up to&#32;<b><%= max_upload_size %>&#32;MiB</b>&#32;are sent in pieces, split the file into chunks of at most&#32;<b>90 MiB</b>&#32;and POST each one to the same endpoint with an extra&#32;<b>uguu_chunk</b>&#32;field</p>
                 <p><kbd>{"id":"a1b2c3d4e5f6a7b8","index":0,"total":3,"name":"big.bin","type":"application/octet-stream","size":209715200}</kbd></p>
-                <p><b>id</b>&#32;is a random hex string, the same for every chunk of one file,&#32;<b>index</b>&#32;is the chunk number starting at 0,&#32;<b>total</b>&#32;is the number of chunks,&#32;<b>name</b>&#32;is the original file name, and&#32;<b>size</b>&#32;is the size of the whole file in bytes, and the chunk itself goes in the usual&#32;<b>files[]</b>&#32;field</p>
+                <p><b>id</b>&#32;is a random hex string, the same for every chunk of one file,&#32;<b>index</b>&#32;is the chunk number starting at 0,&#32;<b>total</b>&#32;is the number of chunks,&#32;<b>name</b>&#32;is the original file name, and&#32;<b>size</b>&#32;is the size of the whole file in bytes, and the chunk itself goes in the usual&#32;<b>files[]</b>&#32;field. An optional&#32;<b>expire</b>&#32;key in the same JSON (or an&#32;<b>expire</b>&#32;POST field) applies the per-upload lifetime above to the assembled file</p>
                 <p>Every chunk but the last is answered with&#32;<kbd>{"success":true,"chunk":{"received":1,"total":3}}</kbd> and the last chunk returns the assembled file, exactly like a normal upload</p>
-                <p>Send the chunks in order, one at a time, each request must stay under&#32;<b>90 MiB</b>, chunks of one file must come from the same IP, and chunk uploads are rate limited separately from regular uploads</p>
+                <p>Send the chunks in order, one at a time, each request must stay under&#32;<b>90 MiB</b>, chunks of one file must come from the same IP, and chunk uploads are rate limited separately from regular uploads. Re-POSTing an already acknowledged chunk is safe and returns the same acknowledgement, so interrupted uploads can be resumed from the last acknowledged chunk within 24 hours</p>
 
                 <h3>～deleting a file～</h3>
                 <p>Every upload is answered with a secret&#32;<b>delete</b>&#32;token</p>
-                <p><kbd>{"success":true,"files":[{"url":"https://uguu.wavee.ovh/files/oOyFgGZtkm","size":11,"delete":{"token":"9f86d0...","url":"https://uguu.wavee.ovh/delete.php?token=9f86d0..."}}]}</kbd></p>
+                <p><kbd>{"success":true,"files":[{"url":"https://<%= DOMAIN %>/files/oOyFgGZtkm","size":11,"hash":"...","dupe":false,"expires_at":1800000000,"delete":{"token":"9f86d0...","url":"https://<%= DOMAIN %>/delete.php?token=9f86d0..."}}]}</kbd></p>
                 <p>to remove the file, POST the token back:</p>
-                <p><kbd>curl -X POST -d "token=9f86d0..." https://uguu.wavee.ovh/delete.php</kbd></p>
-                <p>The answer is&#32;<kbd>{"success":true,"deleted":"oOyFgGZtkm"}</kbd>&#32;when the file is gone, the token is 256 bits of randomness and only its hash is stored, so it cannot be guessed or reused for another file, and opening the delete URL in a browser shows a confirmation page instead of deleting anything, which makes it safe to share
+                <p><kbd>curl -X POST -d "token=9f86d0..." https://<%= DOMAIN %>/delete.php</kbd></p>
+                <p>The answer is&#32;<kbd>{"success":true,"deleted":"oOyFgGZtkm"}</kbd>&#32;when the file is gone, the token is 256 bits of randomness and only its hash is stored, so it cannot be guessed or reused for another file, and opening the delete URL in a browser shows a confirmation page instead of deleting anything, which makes it safe to share</p>
             </section>
         </div>
 <%- include('./partials/footer.ejs'); %>

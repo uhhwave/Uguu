@@ -1,185 +1,154 @@
 <?php
-/*
- * Uguu
- *
- * @copyright Copyright (c) 2022-2024 Go Johansson (nokonoko) <neku@pomf.se>
- *
- * Note that this was previously distributed under the MIT license 2015-2022.
- *
- * If you are a company that wants to use Uguu I urge you to contact me to
- * solve any potential license issues rather then using pre-2022 code.
- *
- * A special thanks goes out to the open source community around the world
- * for supporting and being the backbone of projects like Uguu.
- *
- * This project can be found at <https://github.com/nokonoko/Uguu>.
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+
+declare(strict_types=1);
 
 namespace Pomf\Uguu\Classes;
 
 use PDO;
 
+/**
+ * Database access layer.
+ *
+ * One PDO connection per request, exceptions enabled, and durable SQLite
+ * settings (WAL + NORMAL + busy_timeout) applied on every connection — not
+ * only in the schema file.
+ */
 class Database
 {
+    public PDO $DB;
+    public string $dbType;
+    public array $CONFIG;
+
+    public function __construct(array $config, ?PDO $pdo = null)
+    {
+        $this->CONFIG = $config;
+        $this->dbType = strtolower((string) ($config['DB_MODE'] ?? 'sqlite'));
+        $this->DB = $pdo ?? self::connect($config);
+    }
+
+    public static function connect(array $config): PDO
+    {
+        $mode = strtolower((string) ($config['DB_MODE'] ?? 'sqlite'));
+        $path = (string) ($config['DB_PATH'] ?? '');
+        $user = $config['DB_USER'] ?? null;
+        $pass = $config['DB_PASS'] ?? null;
+        if ($user === 'NULL' || $user === '') {
+            $user = null;
+        }
+        if ($pass === 'NULL' || $pass === '') {
+            $pass = null;
+        }
+
+        $dsn = match ($mode) {
+            'sqlite' => 'sqlite:' . $path,
+            'mysql' => 'mysql:host=' . ($config['DB_HOST'] ?? 'localhost') .
+                ';dbname=' . ($config['DB_NAME'] ?? 'uguu') . ';charset=utf8mb4',
+            'pgsql' => 'pgsql:host=' . ($config['DB_HOST'] ?? 'localhost') .
+                ';dbname=' . ($config['DB_NAME'] ?? 'uguu'),
+            default => throw new HttpException(500, 'Unsupported database mode.'),
+        };
+
+        $db = new PDO($dsn, $user, $pass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+
+        if ($mode === 'sqlite') {
+            $db->exec('PRAGMA journal_mode = WAL');
+            $db->exec('PRAGMA synchronous = NORMAL');
+            $db->exec('PRAGMA busy_timeout = 5000');
+            $db->exec('PRAGMA foreign_keys = ON');
+        }
+        return $db;
+    }
+
     public function dbCheckNameExists(string $name): bool
     {
-        $query = match ($this->dbType) {
-            'pgsql' => 'SELECT EXISTS(SELECT id FROM files WHERE filename = (:name)), filename FROM files WHERE filename = (:name) LIMIT 1',
-            default => 'SELECT filename FROM files WHERE filename = (:name) AND EXISTS (SELECT id FROM files WHERE filename = (:name)) LIMIT 1'
-        };
-        $q = $this->DB->prepare($query);
-        $q->bindValue(':name', $name);
-        $q->execute();
-        $result = $q->fetch();
-        $q->closeCursor();
-        if (isset($result['exists']) and $result['exists']) {
-            return true;
-        } elseif ($result) {
-            return true;
-        }
-        return false;
+        $stmt = $this->DB->prepare('SELECT 1 FROM files WHERE filename = :name LIMIT 1');
+        $stmt->execute([':name' => $name]);
+        return $stmt->fetchColumn() !== false;
     }
 
     public function checkFileBlacklist(string $hash): void
     {
-        $query = match ($this->dbType) {
-            'pgsql' => 'SELECT EXISTS(SELECT id FROM blacklist WHERE hash = (:hash)), hash FROM blacklist WHERE hash = (:hash) LIMIT 1',
-            default => 'SELECT id FROM blacklist WHERE EXISTS(SELECT id FROM blacklist WHERE hash = (:hash)) LIMIT 1'
-        };
-        $q = $this->DB->prepare($query);
-        $q->bindValue(':hash', $hash);
-        $q->execute();
-        $result = $q->fetch();
-        $q->closeCursor();
-        if (isset($result['exists']) and $result['exists']) {
-            $this->response->error(415, 'File blacklisted.');
-        } elseif ($result) {
-            $this->response->error(415, 'File blacklisted.');
+        $stmt = $this->DB->prepare('SELECT 1 FROM blacklist WHERE hash = :hash LIMIT 1');
+        $stmt->execute([':hash' => $hash]);
+        if ($stmt->fetchColumn() !== false) {
+            throw new HttpException(415, 'File blacklisted.');
         }
     }
 
+    /**
+     * Anti-dupe lookup. Behaviour deliberately unchanged; callers only use it
+     * when ANTI_DUPE is explicitly enabled.
+     */
     public function antiDupe(string $hash): array
     {
-        $query = match ($this->dbType) {
-            'pgsql' => 'SELECT EXISTS(SELECT id FROM files WHERE hash = (:hash)), filename FROM files WHERE hash = (:hash) LIMIT 1',
-            default => 'SELECT filename FROM files WHERE hash = (:hash) AND EXISTS (SELECT id FROM files WHERE hash = (:hash)) LIMIT 1'
-        };
-        $q = $this->DB->prepare($query);
-        $q->bindValue(':hash', $hash);
-        $q->execute();
-        $result = $q->fetch();
-        $q->closeCursor();
-        if (!$result) {
-            return [
-               'result' => false,
-            ];
-        } else {
-            return [
-               'result' => true,
-               'name'   => $result['filename'],
-            ];
-        }
+        $stmt = $this->DB->prepare('SELECT filename FROM files WHERE hash = :hash LIMIT 1');
+        $stmt->execute([':hash' => $hash]);
+        $filename = $stmt->fetchColumn();
+        return is_string($filename) && $filename !== ''
+            ? ['result' => true, 'name' => $filename]
+            : ['result' => false];
     }
 
-    public function newIntoDB(array $FILE_INFO, array $fingerPrintInfo): void
+    public function newIntoDB(array $fileInfo, array $fingerPrintInfo, ?int $expiresAt = null): void
     {
-        $q = $this->DB->prepare(
-            'INSERT INTO files (hash, originalname, filename, size, date, ip)' .
-               'VALUES (:hash, :orig, :name, :size, :date, :ip)',
+        $stmt = $this->DB->prepare(
+            'INSERT INTO files (hash, originalname, filename, size, date, ip, expires_at) ' .
+            'VALUES (:hash, :orig, :name, :size, :date, :ip, :expires_at)'
         );
-        $q->bindValue(':hash', $FILE_INFO['XXH']);
-        $q->bindValue(':orig', $FILE_INFO['NAME']);
-        $q->bindValue(':name', $FILE_INFO['FILENAME']);
-        $q->bindValue(':size', $FILE_INFO['SIZE'], PDO::PARAM_INT);
-        $q->bindValue(':date', $fingerPrintInfo['timestamp']);
-        $q->bindValue(':ip', $fingerPrintInfo['ip']);
-        $q->execute();
-        $q->closeCursor();
+        $stmt->execute([
+            ':hash' => $fileInfo['XXH'],
+            ':orig' => $fileInfo['NAME'],
+            ':name' => $fileInfo['FILENAME'],
+            ':size' => (int) $fileInfo['SIZE'],
+            ':date' => (int) $fingerPrintInfo['timestamp'],
+            ':ip' => $fingerPrintInfo['ip'] ?? null,
+            ':expires_at' => $expiresAt,
+        ]);
     }
 
-    public function createRateLimit(array $fingerPrintInfo): void
+    public function deleteFileRow(string $filename): void
     {
-        $q = $this->DB->prepare(
-            'INSERT INTO ratelimit (iphash, files, time)' .
-               'VALUES (:iphash, :files, :time)',
-        );
-        $q->bindValue(':iphash', $fingerPrintInfo['ip_hash']);
-        $q->bindValue(':files', $fingerPrintInfo['files_amount']);
-        $q->bindValue(':time', $fingerPrintInfo['timestamp']);
-        $q->execute();
-        $q->closeCursor();
+        $stmt = $this->DB->prepare('DELETE FROM files WHERE filename = :f');
+        $stmt->execute([':f' => $filename]);
     }
 
-    public function updateRateLimit(int $fCount, bool $iStamp, array $fingerPrintInfo): void
+    public function compareTime(int $timestamp, int $seconds, ?int $now = null): bool
     {
-        if ($iStamp) {
-            $q = $this->DB->prepare(
-                'UPDATE ratelimit SET files = (:files), time = (:time) WHERE iphash = (:iphash)',
-            );
-            $q->bindValue(':time', $fingerPrintInfo['timestamp']);
-        } else {
-            $q = $this->DB->prepare(
-                'UPDATE ratelimit SET files = (:files) WHERE iphash = (:iphash)',
-            );
-        }
-        $q->bindValue(':files', $fCount);
-        $q->bindValue(':iphash', $fingerPrintInfo['ip_hash']);
-        $q->execute();
-        $q->closeCursor();
+        return (($now ?? time()) - $timestamp) > $seconds;
     }
 
-    public function compareTime(int $timestamp, int $seconds_d): bool
+    /**
+     * Run a callback inside a write transaction.
+     *
+     * SQLite acquires an IMMEDIATE lock so concurrent writers cannot race
+     * between a SELECT and its UPDATE. MySQL/PostgreSQL use row locks.
+     */
+    public function transaction(callable $callback): mixed
     {
-        $diff = $this->currentTime - $timestamp;
-        if ($diff > $seconds_d) {
-            return true;
+        if ($this->dbType === 'sqlite') {
+            $this->DB->exec('BEGIN IMMEDIATE');
+        } elseif (!$this->DB->inTransaction()) {
+            $this->DB->beginTransaction();
         }
-        return false;
-    }
-
-    public function checkRateLimit(array $fingerPrintInfo, int $rateTimeout, int $fileLimit): bool
-    {
-        $query = match ($this->dbType) {
-            'pgsql' => 'SELECT EXISTS(SELECT id FROM ratelimit WHERE iphash = (:iphash)), id, iphash, files, time FROM ratelimit WHERE iphash = (:iphash) LIMIT 1',
-            default => 'SELECT * FROM ratelimit WHERE iphash = (:iphash) AND EXISTS (SELECT id FROM ratelimit WHERE iphash = (:iphash)) LIMIT 1'
-        };
-        $q = $this->DB->prepare($query);
-        $q->bindValue(':iphash', $fingerPrintInfo['ip_hash']);
-        $q->execute();
-        $result = $q->fetch();
-        $q->closeCursor();
-        //If there is no other match a record does not exist, create one.
-        if (!$result) {
-            $this->createRateLimit($fingerPrintInfo);
-            return false;
+        try {
+            $result = $callback($this->DB);
+            if ($this->DB->inTransaction()) {
+                $this->DB->commit();
+            } else {
+                $this->DB->exec('COMMIT');
+            }
+            return $result;
+        } catch (\Throwable $e) {
+            if ($this->DB->inTransaction()) {
+                $this->DB->rollBack();
+            } else {
+                $this->DB->exec('ROLLBACK');
+            }
+            throw $e;
         }
-        // Apply rate-limit when file count reached and timeout not reached.
-        if ($result['files'] === $fileLimit and !$this->compareTime($result['time'], $rateTimeout)) {
-            return true;
-        }
-        // Update timestamp if timeout reached, reset file count and add the incoming file count.
-        if ($this->compareTime($result['time'], $rateTimeout)) {
-            $this->updateRateLimit($fingerPrintInfo['files_amount'], true, $fingerPrintInfo);
-            return false;
-        }
-        // Add filecount, timeout not reached.
-        if ($result['files'] < $fileLimit and !$this->compareTime($result['time'], $rateTimeout)) {
-            $this->updateRateLimit($result['files'] + $fingerPrintInfo['files_amount'], false, $fingerPrintInfo);
-            return false;
-        }
-        return false;
     }
 }

@@ -11,7 +11,8 @@
   },
   "autoload-dev": {
     "psr-4": {
-      "Pomf\\Uguu\\Benchmarks\\": "./Benchmarks"
+      "Pomf\\Uguu\\Benchmarks\\": "./Benchmarks",
+      "Pomf\\Uguu\\Tests\\": "./tests"
     }
   },
   "authors": [
@@ -27,8 +28,9 @@
     "ext-apcu": "*"
   },
   "require-dev": {
+    "friendsofphp/php-cs-fixer": "^3.72",
     "phpbench/phpbench": "^1.0",
-    "friendsofphp/php-cs-fixer": "^3.72"
+    "phpunit/phpunit": "^11.5 || ^12.0"
   },
   "config": {
     "optimize-autoloader": true,

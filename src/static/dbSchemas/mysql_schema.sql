@@ -1,40 +1,77 @@
-CREATE TABLE `files` (
- `id` int(20) unsigned NOT NULL auto_increment,
-  `hash` char(40) DEFAULT NULL,
-  `originalname` varchar(255) default NULL,
-  `filename` varchar(30) default NULL,
-  `size` int(15) DEFAULT NULL,
-  `date` int(15) DEFAULT NULL,
-  `ip` char(15) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-);
+-- Uguu reference schema for MySQL / MariaDB (fresh installs).
+-- hash holds a 16-hex xxh3 digest; ip is varchar(45) for IPv6.
 
-CREATE TABLE `accounts` (
- `id` int(20) unsigned NOT NULL auto_increment,
-  `email` varchar(255) default NULL,
-  `pass` varchar(255) default NULL,
-  `level` int(15) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-);
+CREATE TABLE IF NOT EXISTS `files` (
+  `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `hash`         varchar(64) NOT NULL,
+  `originalname` varchar(255) NOT NULL,
+  `filename`     varchar(64) NOT NULL,
+  `size`         BIGINT NOT NULL,
+  `date`         BIGINT NOT NULL,
+  `ip`           varchar(45) DEFAULT NULL,
+  `expires_at`   BIGINT DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `files_filename_uniq` (`filename`),
+  KEY `files_hash_idx` (`hash`),
+  KEY `files_date_idx` (`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE `blacklist` (
- `id` int(20) unsigned NOT NULL auto_increment,
-  `hash` char(40) DEFAULT NULL,
-  `originalname` varchar(255) default NULL,
-  `time` int(15) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-);
+CREATE TABLE IF NOT EXISTS `blacklist` (
+  `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `hash`         varchar(64) NOT NULL,
+  `originalname` varchar(255) DEFAULT NULL,
+  `time`         BIGINT DEFAULT NULL,
+  `ip`           varchar(45) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `blacklist_hash_idx` (`hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE `ratelimit`
-(
-    `id`     int(20) unsigned NOT NULL auto_increment,
-    `iphash` char(40) DEFAULT NULL,
-    `files`  int(15)  default NULL,
-    `time`   int(15)  DEFAULT NULL,
-    PRIMARY KEY (`id`)
-);
+CREATE TABLE IF NOT EXISTS `ratelimit` (
+  `id`     BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `iphash` varchar(64) NOT NULL,
+  `files`  INT NOT NULL,
+  `bytes`  BIGINT NOT NULL DEFAULT 0,
+  `time`   BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ratelimit_iphash_uniq` (`iphash`),
+  KEY `ratelimit_time_idx` (`time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE INDEX files_hash_idx ON files (hash);
-CREATE INDEX files_name_idx ON files (filename);
-CREATE INDEX ratelimit_iphash_idx ON ratelimit (iphash);
-CREATE INDEX blacklist_hash_idx ON blacklist (hash);
+CREATE TABLE IF NOT EXISTS `uguu_deletes` (
+  `token`    varchar(128) NOT NULL,
+  `filename` varchar(64) NOT NULL,
+  `created`  BIGINT NOT NULL,
+  PRIMARY KEY (`token`),
+  KEY `uguu_deletes_filename_idx` (`filename`),
+  KEY `uguu_deletes_created_idx` (`created`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `uguu_admin_uploads` (
+  `filename`      varchar(64) NOT NULL,
+  `uploaded_at`   BIGINT NOT NULL,
+  `size`          BIGINT NOT NULL,
+  `original_name` varchar(255) DEFAULT NULL,
+  `client_mime`   varchar(255) DEFAULT NULL,
+  PRIMARY KEY (`filename`),
+  KEY `uguu_admin_uploads_uploaded_at_idx` (`uploaded_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `uguu_admin_removals` (
+  `filename`  varchar(64) NOT NULL,
+  `reason`    varchar(255) NOT NULL,
+  `removed_at` BIGINT NOT NULL,
+  PRIMARY KEY (`filename`),
+  KEY `uguu_admin_removals_removed_at_idx` (`removed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `uguu_permanent` (
+  `slug`          varchar(64) NOT NULL,
+  `filename`      varchar(255) NOT NULL,
+  `original_name` varchar(255) NOT NULL DEFAULT '',
+  `mime`          varchar(255) NOT NULL DEFAULT '',
+  `size`          BIGINT NOT NULL DEFAULT 0,
+  `uploaded`      BIGINT NOT NULL DEFAULT 0,
+  `updated`       BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (`slug`),
+  KEY `uguu_permanent_uploaded_idx` (`uploaded`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -12,12 +12,15 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-header('Cache-Control: no-store, private');
-header('X-Robots-Tag: noindex, nofollow');
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: DENY');
-$scriptNonce = base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'nonce-{$scriptNonce}'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+use Pomf\Uguu\Classes\ChunkUpload;
+use Pomf\Uguu\Classes\ClientIp;
+use Pomf\Uguu\Classes\Config;
+use Pomf\Uguu\Classes\Database;
+use Pomf\Uguu\Classes\SecurityHeaders;
+
+$scriptNonce = SecurityHeaders::nonce();
+header('Content-Type: text/html; charset=utf-8');
+SecurityHeaders::apply('nonce', $scriptNonce);
 
 $adminPassword = getenv('UGUU_ADMIN_PASSWORD');
 if (!is_string($adminPassword) || strlen($adminPassword) < 20) {
@@ -49,26 +52,35 @@ function uguuAdminEscape(string $value): string
 
 function uguuAdminClientIp(): string
 {
-    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
-    return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : 'unknown';
+    return ClientIp::trusted();
 }
 
+function uguuAdminLoginKey(): string
+{
+    return 'uguu-admin-login-' . hash('sha256', uguuAdminClientIp());
+}
+
+/** Only failed attempts count toward the lockout. */
 function uguuAdminLoginAllowed(): bool
 {
-    $key = 'uguu-admin-login-' . hash('sha256', uguuAdminClientIp());
     if (function_exists('apcu_fetch') && function_exists('apcu_enabled') && apcu_enabled()) {
-        $count = apcu_fetch($key, $found);
-        if (!$found) {
-            apcu_add($key, 1, 900);
-            return true;
-        }
-        if ((int) $count >= 10) {
-            return false;
-        }
-        apcu_inc($key);
-        return true;
+        $count = apcu_fetch(uguuAdminLoginKey(), $found);
+        return !$found || (int) $count < 10;
     }
+    $attempts = $_SESSION['uguu_admin_login_attempts'] ?? ['start' => 0, 'count' => 0];
+    return (time() - (int) ($attempts['start'] ?? 0)) > 900 ||
+        (int) ($attempts['count'] ?? 0) < 10;
+}
 
+function uguuAdminLoginFailed(): void
+{
+    if (function_exists('apcu_add') && function_exists('apcu_enabled') && apcu_enabled()) {
+        $key = uguuAdminLoginKey();
+        if (!apcu_add($key, 1, 900)) {
+            apcu_inc($key, 1, $ok, 900);
+        }
+        return;
+    }
     $now = time();
     $attempts = $_SESSION['uguu_admin_login_attempts'] ?? ['start' => $now, 'count' => 0];
     if (($now - (int) ($attempts['start'] ?? 0)) > 900) {
@@ -76,7 +88,14 @@ function uguuAdminLoginAllowed(): bool
     }
     $attempts['count'] = (int) ($attempts['count'] ?? 0) + 1;
     $_SESSION['uguu_admin_login_attempts'] = $attempts;
-    return $attempts['count'] <= 10;
+}
+
+function uguuAdminLoginReset(): void
+{
+    if (function_exists('apcu_delete') && function_exists('apcu_enabled') && apcu_enabled()) {
+        apcu_delete(uguuAdminLoginKey());
+    }
+    unset($_SESSION['uguu_admin_login_attempts']);
 }
 
 function uguuAdminCsrf(): string
@@ -95,19 +114,210 @@ function uguuAdminValidCsrf(): bool
 
 function uguuAdminExpirySeconds(array $config): int
 {
-    $amount = max(1, (int) ($config['expireTime'] ?? 14));
-    $unit = strtoupper((string) ($config['expireTimeUnit'] ?? 'DAYS'));
-    // multipliers cause php sucks at time math
-    $multipliers = [
-        'SECONDS' => 1,
-        'MINUTES' => 60,
-        'HOURS' => 3600,
-        'DAYS' => 86400,
-        'WEEKS' => 604800,
-        'MONTHS' => 2592000,
-        'YEARS' => 31536000,
+    return Config::expireSeconds($config);
+}
+
+const UGUU_ADMIN_PAGE_SIZE = 100;
+
+/** Whitelist of settings editable from the admin panel. */
+function uguuAdminSettingsSchema(): array
+{
+    return [
+        'siteName' => ['label' => 'Site name', 'type' => 'string', 'max' => 120, 'env' => 'UGUU_SITE_NAME'],
+        'subTitle' => ['label' => 'Subtitle', 'type' => 'string', 'max' => 200, 'env' => null],
+        'DOMAIN' => ['label' => 'Primary domain', 'type' => 'string', 'max' => 255, 'env' => 'UGUU_DOMAIN'],
+        'FILE_DOMAIN' => ['label' => 'File domain', 'type' => 'string', 'max' => 255, 'env' => 'UGUU_FILE_DOMAIN'],
+        'abuseContact' => ['label' => 'Abuse contact', 'type' => 'string', 'max' => 255, 'env' => 'UGUU_ABUSE_CONTACT'],
+        'infoContact' => ['label' => 'Info contact', 'type' => 'string', 'max' => 255, 'env' => 'UGUU_INFO_CONTACT'],
+        'expireTime' => ['label' => 'Default expiry amount', 'type' => 'int', 'min' => 1, 'max' => 365, 'env' => 'UGUU_EXPIRE_TIME'],
+        'expireTimeUnit' => ['label' => 'Default expiry unit', 'type' => 'enum', 'options' => ['hours', 'days', 'weeks'], 'env' => 'UGUU_EXPIRE_TIME_UNIT'],
+        'max_upload_size' => ['label' => 'Max upload size (MiB)', 'type' => 'int', 'min' => 1, 'max' => 2000, 'env' => 'UGUU_MAX_UPLOAD_SIZE'],
+        'RATE_LIMIT_FILES' => ['label' => 'Rate limit (files per window)', 'type' => 'int', 'min' => 1, 'max' => 1000, 'env' => 'UGUU_RATE_LIMIT_FILES'],
+        'RATE_LIMIT_TIMEOUT' => ['label' => 'Rate limit window (seconds)', 'type' => 'int', 'min' => 1, 'max' => 86400, 'env' => 'UGUU_RATE_LIMIT_TIMEOUT'],
+        'RATE_LIMIT_BYTES_MB' => ['label' => 'Rate limit (MiB per window, blank = unlimited)', 'type' => 'int', 'min' => 1, 'max' => 100000, 'env' => 'UGUU_RATE_LIMIT_BYTES_MB', 'optional' => true],
+        'donationBanner' => ['label' => 'Show donation banner', 'type' => 'bool', 'env' => null],
+        'malwareBanner' => ['label' => 'Show malware warning banner', 'type' => 'bool', 'env' => null],
+        'showGithub' => ['label' => 'Show GitHub link', 'type' => 'bool', 'env' => null],
+        'paypalUrl' => ['label' => 'PayPal URL', 'type' => 'string', 'max' => 500, 'env' => null],
+        'kofiUrl' => ['label' => 'Ko-fi URL', 'type' => 'string', 'max' => 500, 'env' => null],
+        'bitcoinAddress' => ['label' => 'Bitcoin address', 'type' => 'string', 'max' => 255, 'env' => null],
+        'ethereumAddress' => ['label' => 'Ethereum address', 'type' => 'string', 'max' => 255, 'env' => null],
+        'SiteMetaInfo' => ['label' => 'Site meta description', 'type' => 'string', 'max' => 1000, 'env' => null],
     ];
-    return $amount * ($multipliers[$unit] ?? 86400);
+}
+
+/** Matches Config::applyEnv(): only non-empty UGUU_* values override config.json. */
+function uguuAdminEnvOverrides(array $schema): array
+{
+    $overrides = [];
+    foreach ($schema as $key => $spec) {
+        $env = $spec['env'] ?? null;
+        if ($env === null) {
+            continue;
+        }
+        $value = getenv($env);
+        if ($value !== false && $value !== '') {
+            $overrides[$key] = $env;
+        }
+    }
+    return $overrides;
+}
+
+function uguuAdminSettingValue(array $values, string $key): string
+{
+    $value = $values[$key] ?? '';
+    if (is_bool($value)) {
+        return $value ? '1' : '0';
+    }
+    if (is_int($value) || is_float($value)) {
+        return (string) $value;
+    }
+    return is_string($value) ? $value : '';
+}
+
+function uguuAdminValidateSetting(string $key, array $spec, mixed $raw): mixed
+{
+    $label = $spec['label'] ?? $key;
+    if (is_array($raw) || is_object($raw)) {
+        throw new InvalidArgumentException($label . ' must be a single value.');
+    }
+    if (($spec['type'] ?? '') === 'bool') {
+        if ($raw === true || $raw === 1 || $raw === '1') {
+            return true;
+        }
+        if ($raw === false || $raw === 0 || $raw === '0') {
+            return false;
+        }
+        throw new InvalidArgumentException($label . ' must be a boolean.');
+    }
+    if (($spec['optional'] ?? false) && ($raw === null || $raw === '')) {
+        return null;
+    }
+    if (($spec['type'] ?? '') === 'int') {
+        if (is_int($raw)) {
+            $value = $raw;
+        } elseif (is_string($raw) && preg_match('/^\d+$/', trim($raw)) === 1) {
+            $value = (int) trim($raw);
+        } else {
+            throw new InvalidArgumentException($label . ' must be a whole number.');
+        }
+        if ($value < ($spec['min'] ?? 1) || $value > ($spec['max'] ?? PHP_INT_MAX)) {
+            throw new InvalidArgumentException($label . ' must be between ' . $spec['min'] . ' and ' . $spec['max'] . '.');
+        }
+        return $value;
+    }
+    if (!is_string($raw)) {
+        throw new InvalidArgumentException($label . ' must be text.');
+    }
+    $value = trim($raw);
+    if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+        throw new InvalidArgumentException($label . ' contains invalid control characters.');
+    }
+    if (mb_strlen($value, 'UTF-8') > ($spec['max'] ?? 1000)) {
+        throw new InvalidArgumentException($label . ' is too long (maximum ' . $spec['max'] . ' characters).');
+    }
+    if (($spec['type'] ?? '') === 'enum') {
+        if (!in_array($value, $spec['options'] ?? [], true)) {
+            throw new InvalidArgumentException($label . ' must be one of: ' . implode(', ', $spec['options'] ?? []) . '.');
+        }
+    }
+    return $value;
+}
+
+/** Validate the whitelist and atomically replace config.json, preserving other keys. */
+function uguuAdminSaveSettings(): void
+{
+    $schema = uguuAdminSettingsSchema();
+    $overrides = uguuAdminEnvOverrides($schema);
+    $submitted = $_POST['settings'] ?? null;
+    if ($submitted === null) {
+        $submitted = $_POST;
+        unset($submitted['action'], $submitted['csrf']);
+    }
+    if (!is_array($submitted)) {
+        throw new InvalidArgumentException('The settings payload is invalid.');
+    }
+    foreach (array_keys($submitted) as $key) {
+        if (!array_key_exists($key, $schema)) {
+            throw new InvalidArgumentException('Unknown setting: ' . (string) $key . '.');
+        }
+        if (isset($overrides[$key])) {
+            unset($submitted[$key]);
+        }
+    }
+
+    $diff = [];
+    foreach ($submitted as $key => $raw) {
+        $diff[$key] = uguuAdminValidateSetting((string) $key, $schema[$key], $raw);
+    }
+
+    $path = Config::path();
+    if (!is_file($path) || !is_readable($path)) {
+        throw new RuntimeException('config.json could not be read. Check that the file exists.');
+    }
+    $raw = @file_get_contents($path);
+    if ($raw === false) {
+        throw new RuntimeException('config.json could not be read. Check file permissions.');
+    }
+    try {
+        $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+    } catch (JsonException) {
+        throw new RuntimeException('config.json contains invalid JSON; settings were not changed.');
+    }
+    if (!$decoded instanceof stdClass) {
+        throw new RuntimeException('config.json must contain a JSON object; settings were not changed.');
+    }
+    $dir = dirname($path);
+    if (!is_writable($path) || !is_writable($dir)) {
+        throw new RuntimeException('config.json is not writable. Check permissions on config.json and its directory.');
+    }
+
+    foreach ($diff as $key => $value) {
+        if ($value === null) {
+            unset($decoded->{$key});
+        } else {
+            $decoded->{$key} = $value;
+        }
+    }
+    try {
+        $json = json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    } catch (JsonException) {
+        throw new RuntimeException('The updated settings could not be encoded.');
+    }
+    $tmp = @tempnam($dir, '.uguu-config-');
+    if ($tmp === false) {
+        throw new RuntimeException('config.json is not writable: a temporary file could not be created in its directory.');
+    }
+    if (@file_put_contents($tmp, $json . "\n", LOCK_EX) === false) {
+        @unlink($tmp);
+        throw new RuntimeException('config.json is not writable: the temporary settings file could not be written.');
+    }
+    $mode = @fileperms($path);
+    if ($mode !== false) {
+        @chmod($tmp, $mode & 0777);
+    }
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        throw new RuntimeException('config.json is not writable: the settings file could not be replaced.');
+    }
+    Config::reload();
+}
+
+function uguuAdminFilesSql(string $expr, int $now, int $pageSize, int $offset): array
+{
+    $where = $expr . ' > ' . $now;
+    return [
+        'SELECT COUNT(*) AS total, COALESCE(SUM(f.size), 0) AS bytes, MIN(' . $expr .
+            ') AS oldest_expiry FROM files f WHERE ' . $where,
+        'SELECT f.filename, f.date, ' . $expr . ' AS expires_at FROM files f WHERE ' . $where .
+            ' ORDER BY f.date DESC LIMIT ' . $pageSize . ' OFFSET ' . $offset,
+    ];
+}
+
+function uguuAdminPageUrl(array $params, int $page): string
+{
+    $params['page'] = $page;
+    return '/admin.php?' . http_build_query($params);
 }
 
 function uguuAdminTimestamp($value): ?int
@@ -245,44 +455,79 @@ function uguuAdminReadPreview(array $file): array
     return ['content' => $content, 'truncated' => $truncated];
 }
 
-function uguuAdminLoadData(): array
+function uguuAdminLoadData(int $requestedPage = 1, int $pageSize = UGUU_ADMIN_PAGE_SIZE): array
 {
-    $raw = @file_get_contents(__DIR__ . '/../config.json');
-    $config = json_decode((string) $raw, true);
-    if (!is_array($config)) {
-        throw new RuntimeException('The Uguu configuration could not be read.');
-    }
-
-    $dbPath = (string) ($config['DB_PATH'] ?? '/var/www/db/uguu.sq3');
+    $config = Config::load();
     $filesRoot = rtrim((string) ($config['FILES_ROOT'] ?? '/var/www/files/'), '/');
-    $db = new PDO('sqlite:' . $dbPath, null, null, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_TIMEOUT => 5,
-    ]);
-    $db->exec('PRAGMA query_only = ON');
-
-    $metadata = [];
-    try {
-        foreach ($db->query('SELECT * FROM uguu_admin_uploads')->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $metadata[(string) $row['filename']] = $row;
-        }
-    } catch (Throwable $e) {
-        // The table appears with the first upload after this dashboard is installed.
-    }
-
-    $rows = $db->query('SELECT filename, date FROM files')->fetchAll(PDO::FETCH_ASSOC);
+    $database = new Database($config);
+    $pdo = $database->DB;
     $expirySeconds = uguuAdminExpirySeconds($config);
     $now = time();
+
+    // Migration v3 adds files.expires_at (absolute unix timestamp). Detect it
+    // so dashboards on older schemas keep working without the column.
+    $hasExpiresColumn = true;
+    if ($database->dbType === 'sqlite') {
+        try {
+            $columns = $pdo->query('PRAGMA table_info(files)')->fetchAll(PDO::FETCH_ASSOC);
+            $names = array_map(static fn (array $column): string => strtolower((string) ($column['name'] ?? '')), $columns);
+            $hasExpiresColumn = in_array('expires_at', $names, true);
+        } catch (PDOException) {
+            // The queries below decide whether the column is usable.
+        }
+    }
+    $coalesce = 'COALESCE(f.expires_at, f.date + ' . $expirySeconds . ')';
+    $simple = 'f.date + ' . $expirySeconds;
+    $expr = $hasExpiresColumn ? $coalesce : $simple;
+
+    [$statsSql] = uguuAdminFilesSql($expr, $now, $pageSize, 0);
+    try {
+        $stats = $pdo->query($statsSql)->fetch(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        if (!$hasExpiresColumn) {
+            throw $e;
+        }
+        $hasExpiresColumn = false;
+        $expr = $simple;
+        [$statsSql] = uguuAdminFilesSql($expr, $now, $pageSize, 0);
+        $stats = $pdo->query($statsSql)->fetch(PDO::FETCH_ASSOC);
+    }
+    $stats = is_array($stats) ? $stats : [];
+    $totalRows = max(0, (int) ($stats['total'] ?? 0));
+    $totalPages = max(1, (int) ceil($totalRows / $pageSize));
+    $page = min(max(1, $requestedPage), $totalPages);
+    $offset = ($page - 1) * $pageSize;
+
+    [, $rowsSql] = uguuAdminFilesSql($expr, $now, $pageSize, $offset);
+    $rows = $pdo->query($rowsSql)->fetchAll(PDO::FETCH_ASSOC);
+
+    $filenames = [];
+    foreach ($rows as $row) {
+        $filename = (string) ($row['filename'] ?? '');
+        if (uguuAdminValidFilename($filename)) {
+            $filenames[] = $filename;
+        }
+    }
+    $metadata = [];
+    if ($filenames !== []) {
+        try {
+            $placeholders = implode(', ', array_fill(0, count($filenames), '?'));
+            $stmt = $pdo->prepare('SELECT * FROM uguu_admin_uploads WHERE filename IN (' . $placeholders . ')');
+            $stmt->execute($filenames);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $metadata[(string) $row['filename']] = $row;
+            }
+        } catch (Throwable $e) {
+            // The table appears with the first upload after this dashboard is installed.
+        }
+    }
+
     $files = [];
-    $totalBytes = 0;
     $metadataAvailable = false;
     $finfo = class_exists('finfo') ? new finfo(FILEINFO_MIME_TYPE) : null;
     foreach ($rows as $row) {
         $filename = (string) ($row['filename'] ?? '');
-        if (
-            $filename === '' || $filename[0] === '.' || basename($filename) !== $filename ||
-            str_contains($filename, '/') || str_contains($filename, '\\') || str_contains($filename, '..')
-        ) {
+        if (!uguuAdminValidFilename($filename)) {
             continue;
         }
         $path = $filesRoot . '/' . $filename;
@@ -302,7 +547,8 @@ function uguuAdminLoadData(): array
             $mtime = @filemtime($path);
             $uploadedAt = $mtime !== false ? $mtime : $now;
         }
-        $expiresAt = $uploadedAt + $expirySeconds;
+        $storedExpiry = $hasExpiresColumn ? uguuAdminTimestamp($row['expires_at'] ?? null) : null;
+        $expiresAt = $storedExpiry ?? ($uploadedAt + $expirySeconds);
         if ($expiresAt <= $now) {
             continue;
         }
@@ -323,23 +569,22 @@ function uguuAdminLoadData(): array
             'category' => is_string($detectedMime) ? uguuAdminFileCategory($detectedMime) : 'other',
             'modified' => $modifiedAt !== false ? $modifiedAt : null,
         ];
-        $totalBytes += (int) $size;
     }
 
-    usort($files, static fn(array $a, array $b): int => $b['uploaded'] <=> $a['uploaded']);
-
-    $oldestExpiry = null;
-    foreach ($files as $file) {
-        if ($oldestExpiry === null || $file['expires'] < $oldestExpiry) {
-            $oldestExpiry = $file['expires'];
-        }
-    }
+    usort($files, static fn (array $a, array $b): int => $b['uploaded'] <=> $a['uploaded']);
 
     return [
         'files' => $files,
-        'total_bytes' => $totalBytes,
-        'oldest_expiry' => $oldestExpiry,
+        'total_bytes' => max(0, (int) ($stats['bytes'] ?? 0)),
+        'oldest_expiry' => uguuAdminTimestamp($stats['oldest_expiry'] ?? null),
         'metadata_available' => $metadataAvailable,
+        'total_rows' => $totalRows,
+        'total_pages' => $totalPages,
+        'page' => $page,
+        'page_size' => $pageSize,
+        'range_start' => $totalRows === 0 ? 0 : $offset + 1,
+        'range_end' => min($offset + $pageSize, $totalRows),
+        'expires_column' => $hasExpiresColumn,
     ];
 }
 
@@ -362,25 +607,13 @@ function uguuAdminDeleteUpload(string $filename, string $reason = ''): void
         throw new InvalidArgumentException('Invalid filename.');
     }
 
-    $raw = @file_get_contents(__DIR__ . '/../config.json');
-    $config = json_decode((string) $raw, true);
-    if (!is_array($config)) {
-        throw new RuntimeException('The Uguu configuration could not be read.');
-    }
-    $dbPath = (string) ($config['DB_PATH'] ?? '/var/www/db/uguu.sq3');
+    $config = Config::load();
     $filesRoot = rtrim((string) ($config['FILES_ROOT'] ?? '/var/www/files/'), '/');
     if ($filesRoot === '') {
         throw new RuntimeException('The Uguu storage directory is not configured.');
     }
 
-    $db = new PDO('sqlite:' . $dbPath, null, null, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_TIMEOUT => 5,
-    ]);
-    $db->exec(
-        'CREATE TABLE IF NOT EXISTS uguu_admin_removals (' .
-        'filename TEXT PRIMARY KEY, reason TEXT NOT NULL, removed_at INTEGER NOT NULL)'
-    );
+    $db = (new Database($config))->DB;
     $db->beginTransaction();
     try {
         $stmt = $db->prepare('SELECT 1 FROM files WHERE filename = :f');
@@ -429,6 +662,7 @@ function uguuAdminJsonResponse(array $payload, int $status = 200): void
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
+    SecurityHeaders::apply('api');
     echo json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
     exit;
 }
@@ -445,12 +679,7 @@ const UGUU_PERMANENT_MAX_CHUNKS = 16;                // 16 x 95 MB > 512 MB cap
 
 function uguuAdminConfig(): array
 {
-    $raw = @file_get_contents(__DIR__ . '/../config.json');
-    $config = json_decode((string) $raw, true);
-    if (!is_array($config)) {
-        throw new RuntimeException('The Uguu configuration could not be read.');
-    }
-    return $config;
+    return Config::load();
 }
 
 function uguuAdminPermanentPaths(): array
@@ -539,23 +768,7 @@ function uguuAdminPermanentUrl(array $config, string $slug): ?string
 
 function uguuAdminPermanentDb(): PDO
 {
-    $config = uguuAdminConfig();
-    $dbPath = (string) ($config['DB_PATH'] ?? '/var/www/db/uguu.sq3');
-    if ($dbPath === '') {
-        throw new RuntimeException('The Uguu database is not configured.');
-    }
-    $db = new PDO('sqlite:' . $dbPath, null, null, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_TIMEOUT => 5,
-    ]);
-    $db->exec(
-        "CREATE TABLE IF NOT EXISTS uguu_permanent (" .
-        "slug TEXT PRIMARY KEY, filename TEXT NOT NULL, " .
-        "original_name TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '', " .
-        "size INTEGER NOT NULL DEFAULT 0, uploaded INTEGER NOT NULL DEFAULT 0, " .
-        "updated INTEGER NOT NULL DEFAULT 0)"
-    );
-    return $db;
+    return (new Database(uguuAdminConfig()))->DB;
 }
 
 function uguuAdminLoadPermanent(): array
@@ -691,7 +904,7 @@ function uguuAdminHandlePermanentChunk(): void
         }
     }
     $free = @disk_free_space($paths['root']);
-    if ($free !== false && $free < ($size * 2 + 256 * 1024 * 1024)) {
+    if ($free !== false && $free < ($size + 64 * 1024 * 1024)) {
         uguuAdminPermanentError('Not enough free storage space right now.', 507);
     }
 
@@ -979,27 +1192,33 @@ function uguuAdminHandleAjax(): void
             uguuAdminJsonResponse(['success' => false, 'error' => 'Invalid filename.'], 400);
         }
         try {
-            $data = uguuAdminLoadData();
-        } catch (Throwable $e) {
-            uguuAdminJsonResponse(['success' => false, 'error' => 'The dashboard could not read Uguu data.'], 500);
-        }
-        $file = null;
-        foreach ($data['files'] as $candidate) {
-            if ($candidate['name'] === $filename) {
-                $file = $candidate;
-                break;
+            $config = Config::load();
+            $pdo = (new Database($config))->DB;
+            $stmt = $pdo->prepare('SELECT date FROM files WHERE filename = :f LIMIT 1');
+            $stmt->execute([':f' => $filename]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                uguuAdminJsonResponse(['success' => false, 'error' => 'That file is no longer available.'], 404);
             }
-        }
-        if ($file === null) {
-            uguuAdminJsonResponse(['success' => false, 'error' => 'That file is no longer available.'], 404);
-        }
-        if (!$file['previewable']) {
-            uguuAdminJsonResponse(['success' => false, 'error' => 'Preview is available for text files only.'], 415);
-        }
-        try {
-            $preview = uguuAdminReadPreview($file);
+            $path = rtrim((string) ($config['FILES_ROOT'] ?? '/var/www/files/'), '/') . '/' . $filename;
+            if (!is_file($path)) {
+                uguuAdminJsonResponse(['success' => false, 'error' => 'That file is no longer available.'], 404);
+            }
+            $expiry = uguuAdminTimestamp($row['date'] ?? null);
+            if ($expiry !== null && $expiry + uguuAdminExpirySeconds($config) <= time()) {
+                uguuAdminJsonResponse(['success' => false, 'error' => 'That file is no longer available.'], 404);
+            }
+            $finfo = class_exists('finfo') ? new finfo(FILEINFO_MIME_TYPE) : null;
+            $detected = $finfo !== null ? @$finfo->file($path) : false;
+            $mime = is_string($detected) ? $detected : '';
+            if (!uguuAdminIsTextMime($mime)) {
+                uguuAdminJsonResponse(['success' => false, 'error' => 'Preview is available for text files only.'], 415);
+            }
+            $preview = uguuAdminReadPreview(['path' => $path, 'size' => @filesize($path)]);
         } catch (RuntimeException $e) {
             uguuAdminJsonResponse(['success' => false, 'error' => $e->getMessage()], 422);
+        } catch (Throwable $e) {
+            uguuAdminJsonResponse(['success' => false, 'error' => 'The preview could not be loaded.'], 500);
         }
         uguuAdminJsonResponse([
             'success' => true,
@@ -1103,12 +1322,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             http_response_code(429);
             $error = 'Too many attempts. Wait 15 minutes and try again.';
         } elseif (hash_equals($adminPassword, (string) ($_POST['password'] ?? ''))) {
+            uguuAdminLoginReset();
             session_regenerate_id(true);
             $_SESSION['uguu_admin_authenticated'] = true;
             $_SESSION['uguu_admin_csrf'] = bin2hex(random_bytes(32));
             header('Location: /admin.php', true, 303);
             exit;
         } else {
+            uguuAdminLoginFailed();
             http_response_code(401);
             $error = 'Password not accepted.';
         }
@@ -1171,6 +1392,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         http_response_code(403);
         $error = 'Sign in before managing uploads.';
+    } elseif ($action === 'save_settings') {
+        if (($_SESSION['uguu_admin_authenticated'] ?? false) !== true) {
+            http_response_code(403);
+            $error = 'Sign in before changing settings.';
+        } else {
+            try {
+                uguuAdminSaveSettings();
+                $_SESSION['uguu_admin_notice'] = 'Settings saved.';
+                header('Location: /admin.php?tab=settings#settings', true, 303);
+                exit;
+            } catch (InvalidArgumentException $e) {
+                http_response_code(400);
+                $error = $e->getMessage();
+            } catch (RuntimeException $e) {
+                http_response_code(500);
+                $error = $e->getMessage();
+            }
+        }
     }
 }
 
@@ -1192,6 +1431,43 @@ if ($authenticated && is_string($uploadedSlug) && uguuAdminValidSlug($uploadedSl
         // The upload already succeeded; a missing notice is not an error.
     }
 }
+$requestedPage = 1;
+$pageParam = $_GET['page'] ?? '';
+if (is_string($pageParam) && preg_match('/^\d+$/', trim($pageParam)) === 1) {
+    $requestedPage = max(1, (int) trim($pageParam));
+}
+$queryParams = [];
+foreach ($_GET as $key => $value) {
+    if (in_array($key, ['page', 'ajax'], true)) {
+        continue;
+    }
+    if (is_string($value) || is_int($value)) {
+        $queryParams[(string) $key] = $value;
+    }
+}
+$activeTab = ($_GET['tab'] ?? '') === 'settings' ? 'settings' : 'dashboard';
+$settingsSchema = uguuAdminSettingsSchema();
+$envOverrides = uguuAdminEnvOverrides($settingsSchema);
+$settingsValues = [];
+try {
+    $settingsValues = Config::load();
+} catch (Throwable $e) {
+    $error = $error !== '' ? $error : 'The current settings could not be read.';
+}
+if ($error !== '' && $action === 'save_settings' && isset($_POST['settings']) && is_array($_POST['settings'])) {
+    foreach ($_POST['settings'] as $key => $value) {
+        if (array_key_exists($key, $settingsSchema) && (is_string($value) || is_int($value))) {
+            $settingsValues[$key] = $value;
+        }
+    }
+}
+$settingsGroupStarts = [
+    'siteName' => 'Site identity',
+    'expireTime' => 'Uploads & expiry',
+    'RATE_LIMIT_FILES' => 'Rate limits',
+    'donationBanner' => 'Banners & links',
+];
+
 $csrf = uguuAdminCsrf();
 if (!$authenticated) {
     ?>
@@ -1202,7 +1478,7 @@ if (!$authenticated) {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>uguu~ admin</title>
         <link rel="stylesheet" href="/fonts.css">
-        <style>
+        <style nonce="<?= uguuAdminEscape($scriptNonce) ?>">
             :root{color-scheme:dark;--bg:#1b1d22;--surface:#272a31;--text:#ece9e1;--muted:#b4b2aa;--border:rgba(236,233,225,.16);--pink:#e18cac}
             *{box-sizing:border-box}body{margin:0;padding:8vh 18px;background:var(--bg);color:var(--text);font:15px/1.5 "Neue Haas Display","Helvetica Neue",Helvetica,Arial,sans-serif}
             main{width:min(100%,390px);margin:auto;padding:26px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
@@ -1232,12 +1508,23 @@ if (!$authenticated) {
     exit;
 }
 
+if (random_int(1, 100) === 1) {
+    try {
+        (new ChunkUpload(Config::load(), ClientIp::trusted()))->gc();
+    } catch (Throwable) {
+        // GC is best-effort; the scheduled worker also performs it.
+    }
+}
 try {
-    $data = uguuAdminLoadData();
+    $data = uguuAdminLoadData($requestedPage);
 } catch (Throwable $e) {
     http_response_code(500);
     $error = 'The dashboard could not read Uguu’s local database.';
-    $data = ['files' => [], 'total_bytes' => 0, 'oldest_expiry' => null, 'metadata_available' => false];
+    $data = [
+        'files' => [], 'total_bytes' => 0, 'oldest_expiry' => null, 'metadata_available' => false,
+        'total_rows' => 0, 'total_pages' => 1, 'page' => 1, 'page_size' => UGUU_ADMIN_PAGE_SIZE,
+        'range_start' => 0, 'range_end' => 0, 'expires_column' => false,
+    ];
 }
 $permanentError = '';
 try {
@@ -1283,10 +1570,20 @@ if (isset($_GET['preview']) && !is_string($requestedPreview)) {
     }
 }
 $fileExtensions = [];
-foreach ($data['files'] as $file) {
-    $extension = strtolower((string) $file['extension']);
-    if ($extension !== '') {
-        $fileExtensions[$extension] = true;
+try {
+    $pdo = (new Database(Config::load()))->DB;
+    foreach ($pdo->query('SELECT filename FROM files')->fetchAll(PDO::FETCH_COLUMN) as $filename) {
+        $extension = strtolower((string) pathinfo((string) $filename, PATHINFO_EXTENSION));
+        if ($extension !== '') {
+            $fileExtensions[$extension] = true;
+        }
+    }
+} catch (Throwable $e) {
+    foreach ($data['files'] as $file) {
+        $extension = strtolower((string) $file['extension']);
+        if ($extension !== '') {
+            $fileExtensions[$extension] = true;
+        }
     }
 }
 $fileExtensions = array_keys($fileExtensions);
@@ -1299,7 +1596,7 @@ sort($fileExtensions, SORT_NATURAL);
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Uguu admin</title>
     <link rel="stylesheet" href="/fonts.css">
-    <style>
+    <style nonce="<?= uguuAdminEscape($scriptNonce) ?>">
         :root{color-scheme:dark;--bg:#1b1d22;--surface:#272a31;--raised:#343840;--text:#ece9e1;--muted:#b4b2aa;--border:rgba(236,233,225,.16);--pink:#e18cac;--pink-dark:#f0b0c7;--soft:rgba(225,140,172,.15)}
         *{box-sizing:border-box}body{margin:0;padding:30px 18px 50px;background:var(--bg);color:var(--text);font:14px/1.5 "Neue Haas Display","Helvetica Neue",Helvetica,Arial,sans-serif}
         main{max-width:1440px;margin:auto}header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
@@ -1351,7 +1648,32 @@ sort($fileExtensions, SORT_NATURAL);
          .rename-form{display:flex;align-items:center;gap:6px;margin:0}
          .rename-input{width:170px;min-width:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit}
          .copy-link{font-size:12px}
-        @media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:12px}.value{font-size:18px}}
+        .tabs{display:flex;gap:8px;margin:0 0 18px;padding-bottom:10px;border-bottom:1px solid var(--border)}
+        .tabs a{padding:7px 14px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600}
+        .tabs a:hover{border-color:var(--pink);color:var(--pink-dark)}
+        .tabs a[aria-current=page]{border-color:var(--pink);background:var(--soft);color:var(--pink-dark)}
+        .pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+        .page-summary,.page-indicator{color:var(--muted);font-size:12px}
+        .page-links{display:flex;align-items:center;gap:10px}
+        .page-links a{padding:6px 11px;border:1px solid var(--border);border-radius:6px;background:var(--raised);color:var(--text);text-decoration:none;font-size:13px;font-weight:600}
+        .page-links a:hover{border-color:var(--pink);color:var(--pink-dark)}
+        .page-disabled{padding:6px 11px;border:1px solid var(--border);border-radius:6px;color:var(--muted);opacity:.5;font-size:13px}
+        .settings-intro{margin:0 0 16px;color:var(--muted);font-size:12px}
+        .settings-group{margin:18px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--border);font-size:14px}
+        .settings-group:first-of-type{margin-top:0}
+        .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
+        .settings-field{display:grid;gap:5px;align-content:start}
+        .settings-field label{color:var(--muted);font-size:12px;font-weight:600}
+        .settings-field input[type=text],.settings-field input[type=number],.settings-field select{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
+        .settings-field input[readonly],.settings-field select:disabled{opacity:.65;cursor:not-allowed}
+        .settings-flag{display:flex!important;align-items:center;gap:8px;padding:10px 0;cursor:pointer}
+        .settings-flag input{width:16px;height:16px;accent-color:var(--pink)}
+        .settings-flag input:disabled{cursor:not-allowed}
+        .env-note{color:var(--pink-dark);font-size:11px}
+        .settings-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+        .settings-actions button{padding:9px 16px;border-color:var(--pink);background:var(--pink);color:#1b1d22;font-weight:650}
+        .settings-actions button:hover{background:var(--pink-dark);color:#1b1d22}
+        @media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:12px}.value{font-size:18px}.settings-grid{grid-template-columns:1fr}}
         @media(max-width:560px){body{padding:20px 10px 36px}.toolbar{align-items:stretch}.filters,.selection-tools{width:100%}.control-label{flex:1}.control-label input,.control-label select{min-width:0;width:100%}.selection-tools{justify-content:space-between}.panel{padding:13px}.value{font-size:16px}}
     </style>
 </head>
@@ -1370,6 +1692,11 @@ sort($fileExtensions, SORT_NATURAL);
     <?php if ($success !== ''): ?><div class="notice" role="status"><?= uguuAdminEscape($success) ?></div><?php endif; ?>
     <?php if ($previewError !== ''): ?><div class="notice" role="alert"><?= uguuAdminEscape($previewError) ?></div><?php endif; ?>
     <div id="admin-status" class="admin-status" role="status" aria-live="polite" hidden></div>
+    <nav class="tabs" aria-label="Admin sections">
+        <a href="/admin.php" <?= $activeTab === 'dashboard' ? 'aria-current="page"' : '' ?>>Dashboard</a>
+        <a href="/admin.php?tab=settings#settings" <?= $activeTab === 'settings' ? 'aria-current="page"' : '' ?>>Settings</a>
+    </nav>
+    <div id="dashboard-view" <?= $activeTab === 'settings' ? 'hidden' : '' ?>>
     <?php if (!$data['metadata_available']): ?>
         <div class="notice">Upload metadata is available only for uploads made after this dashboard was installed. Older uploads may show unavailable original names and client MIME types. Recorded metadata is removed when its file is deleted or expires.</div>
     <?php endif; ?>
@@ -1395,8 +1722,8 @@ sort($fileExtensions, SORT_NATURAL);
             </div>
         </section>
     <?php endif; ?>
-    <section class="stats" aria-label="Upload statistics">
-        <div class="card"><div class="label">Files stored</div><div class="value" id="files-count"><?= number_format(count($data['files'])) ?></div></div>
+    <section class="stats" id="stats" aria-label="Upload statistics" data-total-files="<?= (int) $data['total_rows'] ?>" data-total-bytes="<?= (int) $data['total_bytes'] ?>" data-oldest-expiry="<?= $data['oldest_expiry'] !== null ? (int) $data['oldest_expiry'] : '' ?>">
+        <div class="card"><div class="label">Files stored</div><div class="value" id="files-count"><?= number_format($data['total_rows']) ?></div></div>
         <div class="card"><div class="label">Storage used</div><div class="value" id="storage-used" data-bytes="<?= (int) $data['total_bytes'] ?>"><?= uguuAdminEscape(uguuAdminFormatBytes($data['total_bytes'])) ?></div></div>
         <div class="card"><div class="label">Oldest expiry</div><div class="value" id="oldest-expiry" data-expiry="<?= $data['oldest_expiry'] !== null ? (int) $data['oldest_expiry'] : '' ?>" style="font-size:15px"><?= uguuAdminEscape(uguuAdminDate($data['oldest_expiry'])) ?></div></div>
     </section>
@@ -1473,6 +1800,22 @@ sort($fileExtensions, SORT_NATURAL);
             </div>
             <p id="filter-summary" class="filter-summary" aria-live="polite"></p>
         </div>
+        <nav class="pagination" aria-label="Upload pages">
+            <span class="page-summary">Showing <?= number_format($data['range_start']) ?>–<?= number_format($data['range_end']) ?> of <?= number_format($data['total_rows']) ?></span>
+            <div class="page-links">
+                <?php if ($data['page'] > 1): ?>
+                    <a href="<?= uguuAdminEscape(uguuAdminPageUrl($queryParams, $data['page'] - 1)) ?>" rel="prev">Previous</a>
+                <?php else: ?>
+                    <span class="page-disabled" aria-disabled="true">Previous</span>
+                <?php endif; ?>
+                <span class="page-indicator">Page <?= number_format($data['page']) ?> of <?= number_format($data['total_pages']) ?></span>
+                <?php if ($data['page'] < $data['total_pages']): ?>
+                    <a href="<?= uguuAdminEscape(uguuAdminPageUrl($queryParams, $data['page'] + 1)) ?>" rel="next">Next</a>
+                <?php else: ?>
+                    <span class="page-disabled" aria-disabled="true">Next</span>
+                <?php endif; ?>
+            </div>
+        </nav>
         <section id="preview-panel" class="preview-box" data-preview-name="<?= uguuAdminEscape($previewFile['name'] ?? '') ?>" <?= $previewFile === null ? 'hidden' : '' ?>>
             <div class="preview-heading">
                 <strong id="preview-title"><?= $previewFile !== null ? 'Text preview: ' . uguuAdminEscape($previewFile['original_name'] !== '' ? $previewFile['original_name'] : $previewFile['name']) : '' ?></strong>
@@ -1515,6 +1858,63 @@ sort($fileExtensions, SORT_NATURAL);
         <p id="empty-files" class="empty" <?= $data['files'] ? 'hidden' : '' ?>>No active uploads found.</p>
         <p id="filter-empty" class="empty" hidden>No uploads match these filters.</p>
     </section>
+    </div>
+    <?php if ($activeTab === 'settings'): ?>
+    <section class="panel" id="settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+        <p class="settings-intro">Changes are written atomically to <code>config.json</code> and take effect immediately. Values marked “environment override” are controlled by <code>UGUU_*</code> variables and are left untouched.</p>
+        <form method="post" action="/admin.php?tab=settings#settings">
+            <input type="hidden" name="action" value="save_settings">
+            <input type="hidden" name="csrf" value="<?= uguuAdminEscape($csrf) ?>">
+            <?php $inGroup = false; ?>
+            <?php foreach ($settingsSchema as $key => $spec): ?>
+                <?php if (isset($settingsGroupStarts[$key])): ?>
+                    <?php if ($inGroup): ?></div><?php endif; ?>
+                    <h3 class="settings-group"><?= uguuAdminEscape($settingsGroupStarts[$key]) ?></h3>
+                    <div class="settings-grid">
+                    <?php $inGroup = true; ?>
+                <?php endif; ?>
+                <?php
+                $fieldId = 'setting-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $key);
+                $fieldName = 'settings[' . $key . ']';
+                $fieldValue = uguuAdminSettingValue($settingsValues, $key);
+                $fieldEnv = $envOverrides[$key] ?? null;
+                $fieldType = $spec['type'];
+                ?>
+                <div class="settings-field">
+                    <?php if ($fieldType === 'bool'): ?>
+                        <label class="settings-flag" for="<?= uguuAdminEscape($fieldId) ?>">
+                            <?php if ($fieldEnv === null): ?><input type="hidden" name="<?= uguuAdminEscape($fieldName) ?>" value="0"><?php endif; ?>
+                            <input id="<?= uguuAdminEscape($fieldId) ?>" type="checkbox" name="<?= uguuAdminEscape($fieldName) ?>" value="1" <?= $fieldValue === '1' ? 'checked' : '' ?> <?= $fieldEnv !== null ? 'disabled' : '' ?>>
+                            <span><?= uguuAdminEscape($spec['label']) ?></span>
+                        </label>
+                    <?php else: ?>
+                        <label for="<?= uguuAdminEscape($fieldId) ?>"><?= uguuAdminEscape($spec['label']) ?></label>
+                        <?php if ($fieldType === 'enum'): ?>
+                            <select id="<?= uguuAdminEscape($fieldId) ?>" name="<?= uguuAdminEscape($fieldName) ?>" <?= $fieldEnv !== null ? 'disabled' : '' ?>>
+                                <?php foreach ($spec['options'] as $option): ?>
+                                    <option value="<?= uguuAdminEscape($option) ?>" <?= $fieldValue === $option ? 'selected' : '' ?>><?= uguuAdminEscape($option) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        <?php else: ?>
+                            <input id="<?= uguuAdminEscape($fieldId) ?>" type="<?= $fieldType === 'int' ? 'number' : 'text' ?>" name="<?= uguuAdminEscape($fieldName) ?>" value="<?= uguuAdminEscape($fieldValue) ?>"
+                                <?php if ($fieldType === 'int'): ?>min="<?= (int) $spec['min'] ?>" max="<?= (int) $spec['max'] ?>" step="1"<?php else: ?>maxlength="<?= (int) $spec['max'] ?>"<?php endif; ?>
+                                <?= $fieldEnv !== null ? 'readonly' : '' ?>>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                    <?php if ($fieldEnv !== null): ?>
+                        <span class="env-note">Environment override (<?= uguuAdminEscape($fieldEnv) ?>) — read-only</span>
+                    <?php endif; ?>
+                </div>
+            <?php endforeach; ?>
+            <?php if ($inGroup): ?></div><?php endif; ?>
+            <div class="settings-actions">
+                <button type="submit">Save settings</button>
+                <span class="note">Unknown keys and out-of-range values are rejected.</span>
+            </div>
+        </form>
+    </section>
+    <?php endif; ?>
 </main>
     <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description">
         <div class="dialog-content">
@@ -1635,7 +2035,7 @@ sort($fileExtensions, SORT_NATURAL);
             if (tableWrap) tableWrap.hidden = allRows.length === 0;
             emptyFiles.hidden = allRows.length !== 0;
             filterEmpty.hidden = visible !== 0 || allRows.length === 0;
-            filterSummary.textContent = `Showing ${visible} of ${allRows.length} uploads · selections stay when filters change`;
+            filterSummary.textContent = `Showing ${visible} of ${allRows.length} uploads on this page · selections stay when filters change`;
             if (previewPanel.dataset.previewName) {
                 const previewRow = allRows.find((row) => row.dataset.filename === previewPanel.dataset.previewName);
                 if (!previewRow || previewRow.hidden) closePreview();
@@ -1664,20 +2064,21 @@ sort($fileExtensions, SORT_NATURAL);
             return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
         };
 
+        const statsEl = document.getElementById('stats');
+        let totalFiles = Number(statsEl.dataset.totalFiles || 0);
+        let totalBytes = Number(statsEl.dataset.totalBytes || 0);
+        let oldestExpiry = Number(statsEl.dataset.oldestExpiry || 0) || null;
+
         const updateStats = () => {
-            const allRows = rows();
-            const totalBytes = allRows.reduce((total, row) => total + Number(row.dataset.size || 0), 0);
-            let oldest = null;
-            allRows.forEach((row) => {
-                const expires = Number(row.dataset.expires || 0);
-                if (expires > 0 && (oldest === null || expires < oldest)) oldest = expires;
-            });
-            document.getElementById('files-count').textContent = allRows.length.toLocaleString();
-            document.getElementById('active-upload-count').textContent = allRows.length.toLocaleString();
+            document.getElementById('files-count').textContent = totalFiles.toLocaleString();
+            document.getElementById('active-upload-count').textContent = totalFiles.toLocaleString();
             document.getElementById('storage-used').textContent = formatBytes(totalBytes);
             document.getElementById('storage-used').dataset.bytes = String(totalBytes);
-            document.getElementById('oldest-expiry').textContent = formatUtc(oldest);
-            document.getElementById('oldest-expiry').dataset.expiry = oldest === null ? '' : String(oldest);
+            document.getElementById('oldest-expiry').textContent = formatUtc(oldestExpiry);
+            document.getElementById('oldest-expiry').dataset.expiry = oldestExpiry === null ? '' : String(oldestExpiry);
+            statsEl.dataset.totalFiles = String(totalFiles);
+            statsEl.dataset.totalBytes = String(totalBytes);
+            statsEl.dataset.oldestExpiry = oldestExpiry === null ? '' : String(oldestExpiry);
         };
 
         const openDeleteDialog = (filenames) => {
@@ -1690,11 +2091,23 @@ sort($fileExtensions, SORT_NATURAL);
         };
 
         const removeRows = (filenames) => {
+            const removedExpires = [];
             filenames.forEach((filename) => {
                 const row = rows().find((candidate) => candidate.dataset.filename === filename);
-                if (row) row.remove();
+                if (row) {
+                    totalFiles = Math.max(0, totalFiles - 1);
+                    totalBytes = Math.max(0, totalBytes - Number(row.dataset.size || 0));
+                    removedExpires.push(Number(row.dataset.expires || 0));
+                    row.remove();
+                }
                 if (previewPanel.dataset.previewName === filename) closePreview();
             });
+            if (oldestExpiry !== null && removedExpires.includes(oldestExpiry)) {
+                const remaining = rows()
+                    .map((row) => Number(row.dataset.expires || 0))
+                    .filter((value) => value > 0);
+                oldestExpiry = remaining.length ? Math.min(...remaining) : (totalFiles > 0 ? oldestExpiry : null);
+            }
             updateStats();
             applyFilters();
         };
