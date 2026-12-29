@@ -129,19 +129,6 @@
         } catch (error) {
             // Ignore storage failures.
         }
-
-        if (host.id === 'mascot-button' && host.dataset.uguuMascotBound !== 'true') {
-            host.dataset.uguuMascotBound = 'true';
-            host.addEventListener('click', () => {
-                index = (index + 1) % list.length;
-                paint(index);
-                try {
-                    window.localStorage.setItem(MASCOT_KEY, String(index));
-                } catch (error) {
-                    // Ignore storage failures.
-                }
-            });
-        }
     };
 
     const setupThemeToggle = () => {
