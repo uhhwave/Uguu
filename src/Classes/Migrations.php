@@ -18,6 +18,7 @@ final class Migrations
         1 => 'base',
         2 => 'wavee',
         3 => 'per_file_expiry',
+        4 => 'legacy_columns',
     ];
 
     public static function run(Database $db): array
@@ -79,6 +80,17 @@ final class Migrations
             return [$alter];
         }
 
+        if ($name === 'legacy_columns') {
+            $sql = [];
+            if (self::hasTable($pdo, $dialect, 'ratelimit') && !self::hasColumn($pdo, $dialect, 'ratelimit', 'bytes')) {
+                $sql[] = "ALTER TABLE ratelimit ADD COLUMN bytes {$int} NOT NULL DEFAULT 0";
+            }
+            if (self::hasTable($pdo, $dialect, 'blacklist') && !self::hasColumn($pdo, $dialect, 'blacklist', 'ip')) {
+                $sql[] = 'ALTER TABLE blacklist ADD COLUMN ip VARCHAR(45)';
+            }
+            return $sql;
+        }
+
         if ($name === 'base') {
             return [
                 "CREATE TABLE IF NOT EXISTS files (
@@ -119,6 +131,28 @@ final class Migrations
             "{$indexIfNotExists} uguu_deletes_filename_idx ON uguu_deletes (filename)",
             "{$indexIfNotExists} uguu_admin_removals_time_idx ON uguu_admin_removals (removed_at)",
         ];
+    }
+
+    private static function hasTable(PDO $pdo, string $dialect, string $table): bool
+    {
+        if ($dialect === 'mysql') {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() ' .
+                'AND table_name = :table LIMIT 1'
+            );
+            $stmt->execute([':table' => $table]);
+            return $stmt->fetchColumn() !== false;
+        }
+        if ($dialect === 'pgsql') {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM information_schema.tables WHERE table_name = :table LIMIT 1'
+            );
+            $stmt->execute([':table' => $table]);
+            return $stmt->fetchColumn() !== false;
+        }
+        $stmt = $pdo->prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :table LIMIT 1");
+        $stmt->execute([':table' => $table]);
+        return $stmt->fetchColumn() !== false;
     }
 
     private static function hasColumn(PDO $pdo, string $dialect, string $table, string $column): bool
