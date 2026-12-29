@@ -24,8 +24,11 @@ RUN apk add --no-cache \
 RUN ln -sf /usr/bin/php${PHP_V} /usr/bin/php \
  && ln -sf /usr/sbin/php-fpm${PHP_V} /usr/sbin/php-fpm \
  && curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o /usr/local/bin/composer \
- && sed -i '1c#!/usr/bin/php${PHP_V}' /usr/local/bin/composer \
- && chmod +x /usr/local/bin/composer
+ && sed -i '1c#!/usr/bin/php83' /usr/local/bin/composer \
+ && chmod +x /usr/local/bin/composer \
+ && /usr/local/bin/composer --version
+
+ENV COMPOSER=/usr/local/bin/composer
 
 WORKDIR ${APP_DIR}
 COPY . ${APP_DIR}
