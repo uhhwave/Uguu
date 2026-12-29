@@ -454,6 +454,7 @@ a:active {
  */
 .jumbotron {
     margin: 64px 0 24px;
+    text-align: center;
 }
 
 .jumbotron h1 abbr {
@@ -466,7 +467,7 @@ a:active {
 }
 
 .jumbotron h1 {
-    margin: 0 0 14px;
+    margin: 0 auto 14px;
     color: var(--wave-text);
     font-size: clamp(48px, 8vw, 68px);
     font-weight: 700;
@@ -476,7 +477,7 @@ a:active {
 
 .jumbotron .lead {
     max-width: 520px;
-    margin: 0 0 10px;
+    margin: 0 auto 10px;
     color: var(--wave-muted);
     font-size: clamp(16px, 2.2vw, 19px);
     font-weight: 400;
@@ -484,7 +485,7 @@ a:active {
 }
 
 .hero-meta {
-    margin: 0 0 30px;
+    margin: 0 auto 30px;
     color: var(--wave-muted);
     font-size: 12.5px;
     letter-spacing: 0.01em;
@@ -554,7 +555,7 @@ a:active {
     flex-wrap: wrap;
     gap: 10px;
     width: min(100%, 520px);
-    margin: 14px 0 0;
+    margin: 14px auto 0;
 }
 
 .upload-expiry-label {
@@ -583,7 +584,7 @@ a:active {
 
 .paste-editor {
     max-width: 520px;
-    margin: 14px 0 0;
+    margin: 14px auto 0;
     padding: 18px;
     border: 1px solid var(--wave-border);
     border-radius: 12px;

@@ -22,6 +22,13 @@ jq --arg db "$TMP/db/uguu.sq3" --arg files "$TMP/files/" \
 mv "$TMP/config.json" "$RT/config.json"
 php "$RT/bin/migrate.php"
 
+# Local preview has no BUILD_ID; stamp assets so browsers never reuse cached
+# CSS/JS from a previous build of this preview layout.
+STAMP="local-$(date +%s)"
+sed -i -E \
+    "s#(/(theme|upload|paste-viewer|uguu)\.min\.js|/(uguu)\.min\.css|/fonts\.css)#\1?v=${STAMP}#g" \
+    "$RT"/public/*.html "$RT"/public/*.php
+
 cat > "$TMP/fpm.conf" <<EOF
 [global]
 pid = $TMP/run/php-fpm.pid
